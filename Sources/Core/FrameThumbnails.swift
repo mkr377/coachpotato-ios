@@ -19,7 +19,7 @@ final class FrameThumbnailGrabber {
 
     private let mediaURL: String
     private let session: URLSession
-    private let ua = "Coachpotato/0.5.6 (Android)"
+    private let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     private let lock = NSLock()
     private var cache: [Int: UIImage] = [:]
     private var cacheOrder: [Int] = []
@@ -278,9 +278,9 @@ final class FrameThumbnailGrabber {
             try FileManager.default.createDirectory(at: boxDir, withIntermediateDirectories: true)
             let tsFile = boxDir.appendingPathComponent("seg.ts")
             let m3u8File = boxDir.appendingPathComponent("index.m3u8")
-            try raw.write(to: tsFile, options: .atomic)
+            try raw.write(to: tsFile)
             let playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n"
-            try Data(playlist.utf8).write(to: m3u8File, options: .atomic)
+            try Data(playlist.utf8).write(to: m3u8File)
 
             let asset = AVURLAsset(url: m3u8File)
             let gen = AVAssetImageGenerator(asset: asset)
@@ -312,21 +312,10 @@ final class FrameThumbnailGrabber {
             req.setValue("bytes=0-\(maxBytes - 1)", forHTTPHeaderField: "Range")
         }
         do {
-            if maxBytes > 0 {
-                let (bytes, resp) = try await session.bytes(for: req)
-                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
-                var out = Data()
-                out.reserveCapacity(min(maxBytes, 327680))
-                for try await b in bytes {
-                    out.append(b)
-                    if out.count >= maxBytes { break }
-                }
-                return (out, resp.url ?? url)
-            } else {
-                let (data, resp) = try await session.data(for: req)
-                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
-                return (data, resp.url ?? url)
-            }
+            let (data, resp) = try await session.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
+            let clipped = (maxBytes > 0 && data.count > maxBytes) ? Data(data.prefix(maxBytes)) : data
+            return (clipped, resp.url ?? url)
         } catch {
             return nil
         }

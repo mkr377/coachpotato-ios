@@ -32,13 +32,11 @@ enum AppRoute: Hashable {
 @main
 struct CoachpotatoApp: App {
     @StateObject private var library = LibraryStore()
-    @StateObject private var downloader = DownloadEngine.shared
 
     var body: some Scene {
         WindowGroup {
             RootTabView()
                 .environmentObject(library)
-                .environmentObject(downloader)
                 .tint(brandBlue)
                 .preferredColorScheme(.light)
         }

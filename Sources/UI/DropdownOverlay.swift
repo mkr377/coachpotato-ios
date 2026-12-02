@@ -17,20 +17,42 @@ struct AnchorDropdownState {
     let onSelect: (String) -> Void
 }
 
-struct AnchorFramePreferenceKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+/// Non-reactive reference box that stores button frames without triggering SwiftUI PreferenceKey
+/// or @State invalidation cycles during high-frequency playback/download updates.
+final class AnchorFrameStore {
+    private var frames: [String: CGRect] = [:]
+
+    func update(_ key: String, _ rect: CGRect) {
+        if rect.width > 0 && rect.height > 0 {
+            frames[key] = rect
+        }
+    }
+
+    subscript(_ key: String) -> CGRect {
+        frames[key] ?? .zero
+    }
+}
+
+private struct AnchorFrameCaptureView: View {
+    let key: String
+    let space: CoordinateSpace
+    let store: AnchorFrameStore
+
+    var body: some View {
+        GeometryReader { geo in
+            let rect = geo.frame(in: space)
+            let _ = store.update(key, rect)
+            Color.clear
+                .onAppear { store.update(key, geo.frame(in: space)) }
+                .onChange(of: rect) { newRect in store.update(key, newRect) }
+        }
+        .allowsHitTesting(false)
     }
 }
 
 extension View {
-    func trackDropdownAnchor(_ key: String, in space: CoordinateSpace) -> some View {
-        background(
-            GeometryReader { geo in
-                Color.clear.preference(key: AnchorFramePreferenceKey.self, value: [key: geo.frame(in: space)])
-            }
-        )
+    func trackDropdownAnchor(_ key: String, in space: CoordinateSpace, store: AnchorFrameStore) -> some View {
+        background(AnchorFrameCaptureView(key: key, space: space, store: store))
     }
 }
 

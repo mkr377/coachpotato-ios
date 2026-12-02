@@ -44,8 +44,8 @@ struct PlayerScreen: View {
     var onChangeSource: ((String) -> Void)? = nil
 
     @EnvironmentObject var library: LibraryStore
-    @EnvironmentObject var downloader: DownloadEngine
     @Environment(\.dismiss) private var dismiss
+    private let downloader = DownloadEngine.shared
 
     @State private var player = AVPlayer()
     @State private var liveHandle: DownloadEngine.LiveStreamHandle?
@@ -67,7 +67,7 @@ struct PlayerScreen: View {
     @State private var showBatchSheet = false
     @State private var showLandscapeEpisodesSheet = false
     @State private var selectedBatch = Set<Int>()
-    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
     @State private var resolvedTitle: MediaTitle?
 
@@ -84,6 +84,7 @@ struct PlayerScreen: View {
     @State private var dragStartVol: Float = 0.5
 
     @State private var timeObserver: Any?
+    @State private var lastSavedBucket: Int = -1
 
     private var currentLine: MediaLine? {
         guard lineIndex >= 0 && lineIndex < lines.count else { return nil }
@@ -149,7 +150,7 @@ struct PlayerScreen: View {
                                     activeDropdown = AnchorDropdownState(
                                         items: lines.enumerated().map { AnchorDropdownItem(id: "\($0.offset)", label: "\($0.element.name) · \($0.element.episodes.count) 集") },
                                         selectedId: "\(lineIndex)",
-                                        anchorFrame: anchorFrames["player-line"] ?? .zero,
+                                        anchorFrame: anchorFrames["player-line"],
                                         minWidth: 176,
                                         maxHeight: 280,
                                         alignTrailing: false
@@ -176,7 +177,7 @@ struct PlayerScreen: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
-                                .trackDropdownAnchor("player-line", in: .named("player-root"))
+                                .trackDropdownAnchor("player-line", in: .named("player-root"), store: anchorFrames)
 
                                 if !launch.isOffline, let ep = currentEpisode {
                                     Button {
@@ -197,7 +198,7 @@ struct PlayerScreen: View {
                                         activeDropdown = AnchorDropdownState(
                                             items: opts,
                                             selectedId: "",
-                                            anchorFrame: anchorFrames["player-dl"] ?? .zero,
+                                            anchorFrame: anchorFrames["player-dl"],
                                             minWidth: 196,
                                             maxHeight: 220,
                                             alignTrailing: true
@@ -212,14 +213,10 @@ struct PlayerScreen: View {
                                             }
                                         }
                                     } label: {
-                                        Text(downloadButtonLabel(ep))
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(brandBlue)
-                                            .frame(width: 48, height: 48)
-                                            .contentShape(Rectangle())
+                                        PlayerDownloadLabelView(titleName: effectiveTitle.name, episodeName: ep.name)
                                     }
                                     .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
-                                    .trackDropdownAnchor("player-dl", in: .named("player-root"))
+                                    .trackDropdownAnchor("player-dl", in: .named("player-root"), store: anchorFrames)
                                 }
 
                                 Button {
@@ -289,7 +286,6 @@ struct PlayerScreen: View {
                 }
             }
             .coordinateSpace(name: "player-root")
-            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
             .background(isFullscreen ? Color.black : Color.white)
             .ignoresSafeArea(edges: isFullscreen ? .all : [])
         }
@@ -403,7 +399,7 @@ struct PlayerScreen: View {
                     activeDropdown = AnchorDropdownState(
                         items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
                         selectedId: String(format: "%.3g", playbackRate),
-                        anchorFrame: anchorFrames["player-speed"] ?? .zero,
+                        anchorFrame: anchorFrames["player-speed"],
                         minWidth: 88,
                         maxHeight: 260,
                         alignTrailing: true
@@ -423,7 +419,7 @@ struct PlayerScreen: View {
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
-                .trackDropdownAnchor("player-speed", in: .named("player-root"))
+                .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
                 .padding(.top, 10)
                 .padding(.trailing, 12)
             }
@@ -695,7 +691,9 @@ struct PlayerScreen: View {
                 currentSeconds = max(0, sec)
             }
             isPlaying = player.timeControlStatus == .playing
-            if durationSeconds > 0 && Int(currentSeconds) % 10 == 0 && isPlaying {
+            let curInt = Int(currentSeconds)
+            if durationSeconds > 0 && curInt >= 5 && curInt % 15 == 0 && curInt != lastSavedBucket && isPlaying {
+                lastSavedBucket = curInt
                 saveWatch()
             }
         }
@@ -977,9 +975,31 @@ struct PlayerScreen: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { slider.value = value }
         }
     }
+}
 
-    private func downloadButtonLabel(_ ep: MediaEpisode) -> String {
-        if let t = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name) {
+/// Self-contained 48x48 label so download progress ticks never invalidate PlayerScreen's GeometryReader/AVPlayer tree.
+private struct PlayerDownloadLabelView: View {
+    let titleName: String
+    let episodeName: String
+    @State private var labelText = "下载"
+
+    var body: some View {
+        Text(labelText)
+            .font(.system(size: 12))
+            .foregroundStyle(brandBlue)
+            .frame(width: 48, height: 48)
+            .contentShape(Rectangle())
+            .task(id: "\(titleName)|\(episodeName)") {
+                while !Task.isCancelled {
+                    let next = currentLabel()
+                    if next != labelText { labelText = next }
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
+            }
+    }
+
+    private func currentLabel() -> String {
+        if let t = DownloadEngine.shared.find(titleName: titleName, episodeName: episodeName) {
             switch t.status {
             case "done": return "已下载"
             case "downloading": return "\(Int(t.progress.rounded()))%"

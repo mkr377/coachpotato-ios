@@ -173,6 +173,7 @@ final class LibraryStore: ObservableObject {
     @Published var searchStopCount: Int = 5
 
     private let dir: URL
+    private let diskQueue = DispatchQueue(label: "coachpotato.library.io", qos: .utility)
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -265,10 +266,11 @@ final class LibraryStore: ObservableObject {
 
     func rememberWatch(title: MediaTitle, episodeName: String, lineName: String, seconds: Double, duration: Double) {
         let wk = TextFormat.titleKey(title.name)
-        history.removeAll { TextFormat.titleKey($0.title.name) == wk }
-        history.insert(WatchRecord(title: title, episodeName: episodeName, lineName: lineName, seconds: seconds, duration: duration, updatedAt: Date()), at: 0)
-        if history.count > 100 { history = Array(history.prefix(100)) }
-        write(history, to: "history.json")
+        var updated = history.filter { TextFormat.titleKey($0.title.name) != wk }
+        updated.insert(WatchRecord(title: title, episodeName: episodeName, lineName: lineName, seconds: seconds, duration: duration, updatedAt: Date()), at: 0)
+        if updated.count > 100 { updated = Array(updated.prefix(100)) }
+        history = updated
+        write(updated, to: "history.json")
     }
 
     func clearHistory() {
@@ -357,8 +359,19 @@ final class LibraryStore: ObservableObject {
     }
 
     private func write<T: Encodable>(_ value: T, to name: String) {
-        if let data = try? JSONEncoder().encode(value) {
-            try? data.write(to: file(name), options: .atomic)
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        let target = file(name)
+        diskQueue.async {
+            let tmp = target.deletingLastPathComponent().appendingPathComponent(name + ".tmp")
+            if (try? data.write(to: tmp)) != nil {
+                try? FileManager.default.removeItem(at: target)
+                if (try? FileManager.default.moveItem(at: tmp, to: target)) == nil {
+                    try? data.write(to: target)
+                    try? FileManager.default.removeItem(at: tmp)
+                }
+            } else {
+                try? data.write(to: target)
+            }
         }
     }
 }

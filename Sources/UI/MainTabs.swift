@@ -380,7 +380,7 @@ struct HomeTabView: View {
     @State private var errorMsg = ""
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
-    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
 
     private var filterKey: String { "\(channel.kind)|\(area)|\(year)" }
@@ -477,7 +477,7 @@ struct HomeTabView: View {
                                 activeDropdown = AnchorDropdownState(
                                     items: CatalogService.HotChannel.allCases.map { AnchorDropdownItem($0.rawValue) },
                                     selectedId: channel.rawValue,
-                                    anchorFrame: anchorFrames["hot-channel"] ?? .zero,
+                                    anchorFrame: anchorFrames["hot-channel"],
                                     minWidth: 168,
                                     maxHeight: 0,
                                     alignTrailing: false
@@ -496,7 +496,7 @@ struct HomeTabView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
-                            .trackDropdownAnchor("hot-channel", in: .named("home-root"))
+                            .trackDropdownAnchor("hot-channel", in: .named("home-root"), store: anchorFrames)
 
                             Button {
                                 searchFocused = false
@@ -505,7 +505,7 @@ struct HomeTabView: View {
                                 activeDropdown = AnchorDropdownState(
                                     items: CatalogService.hotAreas.map { AnchorDropdownItem($0) },
                                     selectedId: area,
-                                    anchorFrame: anchorFrames["hot-area"] ?? .zero,
+                                    anchorFrame: anchorFrames["hot-area"],
                                     minWidth: 132,
                                     maxHeight: 344,
                                     alignTrailing: false
@@ -525,7 +525,7 @@ struct HomeTabView: View {
                             }
                             .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
                             .padding(.leading, 4)
-                            .trackDropdownAnchor("hot-area", in: .named("home-root"))
+                            .trackDropdownAnchor("hot-area", in: .named("home-root"), store: anchorFrames)
 
                             Button {
                                 searchFocused = false
@@ -534,7 +534,7 @@ struct HomeTabView: View {
                                 activeDropdown = AnchorDropdownState(
                                     items: CatalogService.hotYears.map { AnchorDropdownItem($0) },
                                     selectedId: year,
-                                    anchorFrame: anchorFrames["hot-year"] ?? .zero,
+                                    anchorFrame: anchorFrames["hot-year"],
                                     minWidth: 132,
                                     maxHeight: 344,
                                     alignTrailing: false
@@ -554,7 +554,7 @@ struct HomeTabView: View {
                             }
                             .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
                             .padding(.leading, 2)
-                            .trackDropdownAnchor("hot-year", in: .named("home-root"))
+                            .trackDropdownAnchor("hot-year", in: .named("home-root"), store: anchorFrames)
 
                             Spacer(minLength: 0)
                         }
@@ -676,7 +676,6 @@ struct HomeTabView: View {
                     }
                 }
                 .coordinateSpace(name: "home-root")
-                .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
             }
             .background(Color.white)
             .navigationBarHidden(true)
@@ -1069,7 +1068,7 @@ struct AggregateSearchScreen: View {
     @State private var errorAlertTitle = ""
     @State private var errorAlertMsg = ""
     @State private var showErrorAlert = false
-    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
 
     private var passedCount: Int { buckets.filter(\.verified).count }
@@ -1100,7 +1099,7 @@ struct AggregateSearchScreen: View {
                             activeDropdown = AnchorDropdownState(
                                 items: opts,
                                 selectedId: selectedSingleApi,
-                                anchorFrame: anchorFrames["scope-btn"] ?? .zero,
+                                anchorFrame: anchorFrames["scope-btn"],
                                 minWidth: 184,
                                 maxHeight: 344,
                                 alignTrailing: true
@@ -1117,7 +1116,7 @@ struct AggregateSearchScreen: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
-                        .trackDropdownAnchor("scope-btn", in: .named("agg-root"))
+                        .trackDropdownAnchor("scope-btn", in: .named("agg-root"), store: anchorFrames)
                     }
                     .padding(.leading, 16)
                     .padding(.trailing, 8)
@@ -1283,7 +1282,6 @@ struct AggregateSearchScreen: View {
                 }
             }
             .coordinateSpace(name: "agg-root")
-            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
         .background(Color.white)
         .navigationBarHidden(true)
@@ -1594,7 +1592,6 @@ struct FavoritesTabView: View {
 struct ProfileTabView: View {
     let resetToken: UUID
     @EnvironmentObject var library: LibraryStore
-    @EnvironmentObject var downloader: DownloadEngine
     @State private var path = NavigationPath()
     @State private var showDavSheet = false
     @State private var syncing = false
@@ -1627,10 +1624,7 @@ struct ProfileTabView: View {
                     .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
                     NavigationLink(value: AppRoute.downloads) {
-                        let cnt = downloader.tasks.count
-                        profileRowLabel(title: cnt > 0 ? "离线下载 (\(cnt))" : "离线下载") {
-                            AndroidIcons.download(size: 22, color: brandBlue)
-                        }
+                        ProfileDownloadsRowLabel()
                     }
                     .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
@@ -1710,10 +1704,34 @@ struct ProfileTabView: View {
     }
 }
 
+private struct ProfileDownloadsRowLabel: View {
+    @State private var count = DownloadEngine.shared.taskCount()
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AndroidIcons.download(size: 22, color: brandBlue)
+            Text(count > 0 ? "离线下载 (\(count))" : "离线下载")
+                .font(.system(size: 16))
+                .foregroundStyle(brandBlue)
+            Spacer()
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 56)
+        .contentShape(Rectangle())
+        .task {
+            while !Task.isCancelled {
+                let next = DownloadEngine.shared.taskCount()
+                if next != count { count = next }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+        }
+    }
+}
+
 // MARK: - 7. Downloads Manage View (Exact Android downloads() + refreshDownloads())
 
 struct DownloadsManageView: View {
-    @EnvironmentObject var downloader: DownloadEngine
+    @ObservedObject private var downloader = DownloadEngine.shared
     @State private var activePlayer: PlayerLaunch?
 
     var body: some View {
@@ -1883,7 +1901,7 @@ struct HistoryListView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var activePlayer: PlayerLaunch?
     @State private var fallbackQuery: String?
-    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
     @State private var showClearAlert = false
 
@@ -1899,7 +1917,7 @@ struct HistoryListView: View {
                             activeDropdown = AnchorDropdownState(
                                 items: [AnchorDropdownItem(id: "clear", label: "清空观看历史")],
                                 selectedId: "",
-                                anchorFrame: anchorFrames["history-more"] ?? .zero,
+                                anchorFrame: anchorFrames["history-more"],
                                 minWidth: 144,
                                 maxHeight: 160,
                                 alignTrailing: true
@@ -1913,7 +1931,7 @@ struct HistoryListView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
-                        .trackDropdownAnchor("history-more", in: .named("history-root"))
+                        .trackDropdownAnchor("history-more", in: .named("history-root"), store: anchorFrames)
                     }
 
                     if library.history.isEmpty {
@@ -1953,7 +1971,6 @@ struct HistoryListView: View {
                 }
             }
             .coordinateSpace(name: "history-root")
-            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
         .background(Color.white)
         .navigationBarHidden(true)
@@ -2000,7 +2017,7 @@ struct HistoryListView: View {
 
 struct SourcesManageView: View {
     @EnvironmentObject var library: LibraryStore
-    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
     @State private var removeTarget: VideoSource?
     @State private var showFileImporter = false
@@ -2051,7 +2068,7 @@ struct SourcesManageView: View {
                                     activeDropdown = AnchorDropdownState(
                                         items: stopOptions.map { AnchorDropdownItem($0) },
                                         selectedId: stopLabel,
-                                        anchorFrame: anchorFrames["stop-count"] ?? .zero,
+                                        anchorFrame: anchorFrames["stop-count"],
                                         minWidth: 96,
                                         maxHeight: 344,
                                         alignTrailing: true
@@ -2071,7 +2088,7 @@ struct SourcesManageView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
-                                .trackDropdownAnchor("stop-count", in: .named("sources-root"))
+                                .trackDropdownAnchor("stop-count", in: .named("sources-root"), store: anchorFrames)
                             }
                             .padding(.leading, 8)
                             .padding(.trailing, 4)
@@ -2164,7 +2181,6 @@ struct SourcesManageView: View {
                 }
             }
             .coordinateSpace(name: "sources-root")
-            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
         .background(Color.white)
         .navigationBarHidden(true)

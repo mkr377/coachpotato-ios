@@ -37,6 +37,8 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Coachpotato.app Payload/
           ls -la Payload/Coachpotato.app
           test -d Payload/Coachpotato.app/LaunchScreen.storyboardc
+          plutil -p Payload/Coachpotato.app/Info.plist
+          plutil -p Payload/Coachpotato.app/Info.plist | grep -q "UILaunchStoryboardName"
           zip -qry Coachpotato-iOS-Universal.ipa Payload
           ls -lh Coachpotato-iOS-Universal.ipa
 

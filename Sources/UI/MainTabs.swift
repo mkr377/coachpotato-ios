@@ -942,8 +942,7 @@ struct FavoritesTabView: View {
         do {
             let res = try await CatalogService.shared.syncWebDav(config: library.davConfig, favorites: library.favorites, history: library.history)
             await MainActor.run {
-                library.favorites = res.favorites
-                library.history = res.history
+                library.applySync(favorites: res.favorites, history: res.history)
                 library.davStatus = "同步成功"
                 syncing = false
             }
@@ -1069,8 +1068,7 @@ struct ProfileTabView: View {
         do {
             let res = try await CatalogService.shared.syncWebDav(config: library.davConfig, favorites: library.favorites, history: library.history)
             await MainActor.run {
-                library.favorites = res.favorites
-                library.history = res.history
+                library.applySync(favorites: res.favorites, history: res.history)
                 library.davStatus = "同步成功"
                 syncing = false
             }

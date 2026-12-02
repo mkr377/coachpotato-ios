@@ -265,6 +265,13 @@ final class LibraryStore: ObservableObject {
         write(config, to: "webdav.json")
     }
 
+    func applySync(favorites newFavs: [MediaTitle], history newHist: [WatchRecord]) {
+        favorites = newFavs
+        history = newHist
+        write(favorites, to: "favorites.json")
+        write(history, to: "history.json")
+    }
+
     private func saveSources() { write(sources, to: "sources.json") }
 
     private func read<T: Decodable>(_ name: String) -> T? {

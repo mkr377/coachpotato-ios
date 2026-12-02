@@ -200,28 +200,31 @@ final class CatalogService {
             if !s.isEmpty { return s }
         }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        guard let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") else { return nil }
+        guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)&start=0&count=10") else { return nil }
         var req = URLRequest(url: url)
         req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
         req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
         req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
         do {
             let (data, _) = try await session.data(for: req)
-            if let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let items = root["items"] as? [[String: Any]] {
                 var fallback = ""
-                for row in arr.prefix(20) {
-                    let type = (row["type"] as? String) ?? ""
-                    if type != "movie" { continue }
-                    var img = ((row["img"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if img.hasPrefix("http://") { img = "https://" + img.dropFirst(7) }
-                    guard img.hasPrefix("https://") else { continue }
-                    let rt = TextFormat.titleKey(TextFormat.plain(row["title"] as? String))
-                    let st = TextFormat.titleKey(TextFormat.plain(row["sub_title"] as? String))
-                    if rt == key || st == key {
+                for row in items {
+                    let tt = ((row["target_type"] as? String) ?? "").lowercased()
+                    guard tt == "tv" || tt == "movie" else { continue }
+                    guard let target = row["target"] as? [String: Any] else { continue }
+                    let rawCover = ((target["cover_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let img = Self.normalizeDoubanPosterUrl(rawCover)
+                    guard !img.isEmpty else { continue }
+                    let rt = TextFormat.titleKey(TextFormat.plain(target["title"] as? String))
+                    if rt == key {
                         posterCache.setObject(img as NSString, forKey: key as NSString)
                         return img
                     }
-                    if fallback.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) { fallback = img }
+                    if fallback.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
+                        fallback = img
+                    }
                 }
                 if !fallback.isEmpty {
                     posterCache.setObject(fallback as NSString, forKey: key as NSString)
@@ -230,6 +233,17 @@ final class CatalogService {
             }
         } catch {}
         return nil
+    }
+
+    private static func normalizeDoubanPosterUrl(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("http://") { s = "https://" + s.dropFirst(7) }
+        guard s.hasPrefix("https://") else { return "" }
+        if let range = s.range(of: "p[0-9]+\\.(jpg|jpeg|png|webp)", options: .regularExpression) {
+            let pid = String(s[range])
+            return "https://img2.doubanio.com/view/photo/m_ratio_poster/public/\(pid)"
+        }
+        return s
     }
 
     func repairPoster(title: String, sources: [VideoSource]) async -> String? {

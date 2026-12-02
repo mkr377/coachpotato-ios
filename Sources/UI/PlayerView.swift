@@ -286,11 +286,11 @@ struct PlayerScreen: View {
                                     playbackRate = r
                                     if isPlaying { player.rate = r }
                                 } label: {
-                                    Text(String(format: "%.2gx", r) + (abs(playbackRate - r) < 0.01 ? " ✓" : ""))
+                                    Text(String(format: "%.3gx", r) + (abs(playbackRate - r) < 0.01 ? " ✓" : ""))
                                 }
                             }
                         } label: {
-                            Text(String(format: "%.2gx", playbackRate))
+                            Text(String(format: "%.3gx", playbackRate))
                                 .font(.caption.bold())
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10).padding(.vertical, 6)

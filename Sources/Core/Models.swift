@@ -169,7 +169,8 @@ final class LibraryStore: ObservableObject {
     @Published var history: [WatchRecord] = []
     @Published var searchHistory: [String] = []
     @Published var davConfig: WebDavConfig = WebDavConfig()
-    @Published var davStatus: String = "未配置"
+    @Published var davStatus: String = "未开启"
+    @Published var searchStopCount: Int = 5
 
     private let dir: URL
 
@@ -194,6 +195,14 @@ final class LibraryStore: ObservableObject {
         searchHistory = read("search_history.json") ?? []
         davConfig = read("webdav.json") ?? WebDavConfig()
         davStatus = davConfig.enabled ? "已开启" : "未开启"
+        if UserDefaults.standard.object(forKey: "search_stop_count") != nil {
+            searchStopCount = UserDefaults.standard.integer(forKey: "search_stop_count")
+        }
+    }
+
+    func setSearchStopCount(_ count: Int) {
+        searchStopCount = count
+        UserDefaults.standard.set(count, forKey: "search_stop_count")
     }
 
     private static func bundledSources() -> [VideoSource] {

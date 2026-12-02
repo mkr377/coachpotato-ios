@@ -88,28 +88,26 @@ struct PlayerScreen: View {
 
                 if !isFullscreen {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(launch.title.name).font(.title3.bold())
-                                    if let ep = currentEpisode {
-                                        Text("\(launch.title.sourceName.isEmpty ? "本地" : launch.title.sourceName) · \(ep.name)")
-                                            .font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Row 1: Title + Favorite bookmark (matches Android)
+                            HStack(alignment: .center) {
+                                Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
+                                    .font(.system(size: 20, weight: .bold))
+                                    .lineLimit(2)
                                 Spacer()
                                 Button {
                                     library.toggleFavorite(launch.title)
                                 } label: {
                                     Image(systemName: library.isFavorite(launch.title) ? "bookmark.fill" : "bookmark")
-                                        .font(.title3)
-                                        .foregroundStyle(Color.accentColor)
-                                        .padding(8)
+                                        .font(.system(size: 20))
+                                        .foregroundStyle(brandBlue)
+                                        .frame(width: 44, height: 44)
                                 }
                             }
+                            .padding(.top, 8)
 
-                            // Action bar
-                            HStack(spacing: 10) {
+                            // Row 2: Source/Line picker + 下载 + 换源 (matches Android)
+                            HStack(spacing: 4) {
                                 if lines.count > 1 {
                                     Menu {
                                         ForEach(Array(lines.enumerated()), id: \.offset) { idx, l in
@@ -122,10 +120,25 @@ struct PlayerScreen: View {
                                             }
                                         }
                                     } label: {
-                                        Label(currentLine?.name ?? "线路", systemImage: "point.3.connected.trianglepath.dotted")
-                                            .font(.subheadline)
+                                        HStack(spacing: 4) {
+                                            Text("\(launch.title.sourceName.isEmpty ? "本地" : launch.title.sourceName) · \(currentLine?.name ?? "")")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: 44)
                                     }
-                                    .buttonStyle(.bordered)
+                                } else {
+                                    Text(launch.title.sourceName.isEmpty ? "本地离线" : launch.title.sourceName)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: 44)
                                 }
 
                                 if !launch.isOffline, let ep = currentEpisode {
@@ -140,30 +153,38 @@ struct PlayerScreen: View {
                                             }
                                         }
                                     } label: {
-                                        Label(downloadButtonLabel(ep), systemImage: "arrow.down.circle")
-                                            .font(.subheadline)
+                                        Text(downloadButtonLabel(ep))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.primary)
+                                            .frame(width: 48, height: 44)
                                     }
-                                    .buttonStyle(.bordered)
                                 }
-                                Spacer()
+
+                                Button("换源") { dismiss() }
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 48, height: 44)
                             }
 
-                            // Episodes grid
+                            // Row 3: 选集 + Grid (matches Android)
                             if let l = currentLine, !l.episodes.isEmpty {
-                                Text("选集（\(l.episodes.count)）").font(.headline)
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
+                                Text("选集")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .padding(.top, 8)
+                                    .padding(.bottom, 10)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 8)], spacing: 8) {
                                     ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
                                         Button {
                                             episodeIndex = idx
                                             playCurrent(seekTo: 0)
                                         } label: {
                                             Text(ep.name)
-                                                .font(.caption)
+                                                .font(.system(size: 13))
                                                 .lineLimit(1)
                                                 .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 9)
+                                                .padding(.vertical, 10)
                                                 .padding(.horizontal, 6)
-                                                .background(idx == episodeIndex ? Color.accentColor : Color(.secondarySystemBackground))
+                                                .background(idx == episodeIndex ? brandBlue : Color(red: 0.95, green: 0.96, blue: 0.97))
                                                 .foregroundStyle(idx == episodeIndex ? .white : .primary)
                                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                         }
@@ -171,7 +192,8 @@ struct PlayerScreen: View {
                                 }
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 20)
                     }
                 }
             }

@@ -172,13 +172,17 @@ final class CatalogService {
     }
 
     func fetchDoubanPoster(title: String) async -> String? {
-        let key = TextFormat.titleKey(title)
+        let baseTitle = title.components(separatedBy: " · ").first?
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? title
+        let query = baseTitle.isEmpty ? title : baseTitle
+        let key = TextFormat.titleKey(query)
         guard !key.isEmpty else { return nil }
         if let cached = posterCache.object(forKey: key as NSString) {
             let s = cached as String
-            return s.isEmpty ? nil : s
+            if !s.isEmpty { return s }
         }
-        let encoded = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         guard let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") else { return nil }
         var req = URLRequest(url: url)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
@@ -199,10 +203,47 @@ final class CatalogService {
                     }
                     if fallback.isEmpty && (rt.contains(key) || key.contains(rt)) { fallback = img }
                 }
-                posterCache.setObject(fallback as NSString, forKey: key as NSString)
-                return fallback.isEmpty ? nil : fallback
+                if !fallback.isEmpty {
+                    posterCache.setObject(fallback as NSString, forKey: key as NSString)
+                    return fallback
+                }
             }
         } catch {}
+        return nil
+    }
+
+    func repairPoster(title: String, sources: [VideoSource]) async -> String? {
+        if let douban = await fetchDoubanPoster(title: title), !douban.isEmpty {
+            return douban
+        }
+        let baseTitle = title.components(separatedBy: " · ").first?
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? title
+        let query = baseTitle.isEmpty ? title : baseTitle
+        let key = TextFormat.titleKey(query)
+        guard !key.isEmpty else { return nil }
+        let candidates = sources.filter(\.enabled).prefix(6)
+        var fallback = ""
+        for src in candidates {
+            if Task.isCancelled { return nil }
+            guard let found = try? await search(source: src, keyword: query) else { continue }
+            for item in found {
+                let cov = item.cover.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cov.isEmpty else { continue }
+                let ik = TextFormat.titleKey(item.name)
+                if ik == key {
+                    posterCache.setObject(cov as NSString, forKey: key as NSString)
+                    return cov
+                }
+                if fallback.isEmpty && (ik.contains(key) || key.contains(ik)) {
+                    fallback = cov
+                }
+            }
+        }
+        if !fallback.isEmpty {
+            posterCache.setObject(fallback as NSString, forKey: key as NSString)
+            return fallback
+        }
         return nil
     }
 
@@ -695,7 +736,17 @@ final class CatalogService {
             .sorted { $0.time > $1.time }
             .prefix(100)
             .map { r in
-                let baseTitle = existingHistMap[r.key]?.title ?? existingFavMap[r.key] ?? MediaTitle(key: "sync:\(r.key)", name: r.title, cover: "", note: r.source ?? "", summary: "", sourceName: r.source ?? "")
+                var baseTitle = existingHistMap[r.key]?.title ?? existingFavMap[r.key] ?? MediaTitle(key: "sync:\(r.key)", name: r.title, cover: "", note: r.source ?? "", summary: "", sourceName: r.source ?? "")
+                if let src = r.source, !src.isEmpty {
+                    if !baseTitle.sourceName.isEmpty && baseTitle.sourceName != src {
+                        baseTitle.sourceApi = ""
+                        baseTitle.remoteId = ""
+                    }
+                    baseTitle.sourceName = src
+                }
+                if baseTitle.cover.isEmpty, let fc = existingFavMap[r.key]?.cover, !fc.isEmpty {
+                    baseTitle.cover = fc
+                }
                 return WatchRecord(title: baseTitle, episodeName: r.episode, lineName: r.line ?? "", seconds: Double(r.seconds), duration: existingHistMap[r.key]?.duration ?? 0, updatedAt: Date(timeIntervalSince1970: Double(r.time) / 1000.0))
             }
 

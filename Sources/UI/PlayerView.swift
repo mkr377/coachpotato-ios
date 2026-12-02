@@ -12,6 +12,7 @@ struct PlayerLaunch: Identifiable, Hashable {
     let startSeconds: Double
     let isOffline: Bool
     var resumeEpisodeName: String = ""
+    var resumeLineName: String = ""
 }
 
 struct AVPlayerSurfaceView: UIViewRepresentable {
@@ -63,6 +64,7 @@ struct PlayerScreen: View {
     @State private var selectedBatch = Set<Int>()
     @State private var anchorFrames: [String: CGRect] = [:]
     @State private var activeDropdown: AnchorDropdownState?
+    @State private var resolvedTitle: MediaTitle?
 
     // Gesture feedback
     @State private var gestureHint = ""
@@ -299,16 +301,6 @@ struct PlayerScreen: View {
             if showControls {
                 VStack {
                     HStack {
-                        Button {
-                            if isFullscreen { isFullscreen = false } else { dismiss() }
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                                .padding(10)
-                                .background(Color.black.opacity(0.45))
-                                .clipShape(Circle())
-                        }
                         Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
                             .font(.subheadline.bold())
                             .foregroundStyle(.white)
@@ -456,19 +448,45 @@ struct PlayerScreen: View {
         } else if let src = launch.source {
             Task {
                 do {
-                    let fetched = try await CatalogService.shared.fetchLines(source: src, item: launch.title)
+                    var targetItem = launch.title
+                    if targetItem.remoteId.isEmpty {
+                        let found = try await CatalogService.shared.search(source: src, keyword: launch.title.name)
+                        let wk = TextFormat.titleKey(launch.title.name)
+                        if let exact = found.first(where: { TextFormat.titleKey($0.name) == wk }) ?? found.first {
+                            var merged = exact
+                            if merged.cover.isEmpty { merged.cover = launch.title.cover }
+                            targetItem = merged
+                        }
+                    }
+                    let fetched = try await CatalogService.shared.fetchLines(source: src, item: targetItem)
                     await MainActor.run {
+                        resolvedTitle = targetItem
+                        if !targetItem.cover.isEmpty {
+                            library.updateCover(forTitleName: targetItem.name, cover: targetItem.cover)
+                        }
                         lines = fetched
                         var targetLine = 0
                         var targetEp = 0
                         var targetSec = launch.startSeconds
+                        let wantLine = TextFormat.titleKey(launch.resumeLineName)
                         let wantEp = TextFormat.titleKey(launch.resumeEpisodeName)
                         if !wantEp.isEmpty {
-                            outer: for (li, l) in fetched.enumerated() {
-                                for (ei, ep) in l.episodes.enumerated() {
-                                    if TextFormat.titleKey(ep.name) == wantEp {
-                                        targetLine = li; targetEp = ei
-                                        break outer
+                            var matched = false
+                            if !wantLine.isEmpty {
+                                for (li, l) in fetched.enumerated() where TextFormat.titleKey(l.name) == wantLine {
+                                    if let ei = l.episodes.firstIndex(where: { TextFormat.titleKey($0.name) == wantEp }) {
+                                        targetLine = li; targetEp = ei; matched = true
+                                        break
+                                    }
+                                }
+                            }
+                            if !matched {
+                                outer: for (li, l) in fetched.enumerated() {
+                                    for (ei, ep) in l.episodes.enumerated() {
+                                        if TextFormat.titleKey(ep.name) == wantEp {
+                                            targetLine = li; targetEp = ei
+                                            break outer
+                                        }
                                     }
                                 }
                             }
@@ -542,8 +560,13 @@ struct PlayerScreen: View {
 
     private func saveWatch() {
         guard let ep = currentEpisode, !launch.isOffline else { return }
+        var itemToSave = resolvedTitle ?? launch.title
+        if itemToSave.sourceApi.isEmpty, let src = launch.source {
+            itemToSave.sourceApi = src.api
+            if itemToSave.sourceName.isEmpty { itemToSave.sourceName = src.name }
+        }
         library.rememberWatch(
-            title: launch.title,
+            title: itemToSave,
             episodeName: ep.name,
             lineName: currentLine?.name ?? "",
             seconds: currentSeconds,

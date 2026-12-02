@@ -194,7 +194,7 @@ final class LibraryStore: ObservableObject {
         history = read("history.json") ?? []
         searchHistory = read("search_history.json") ?? []
         davConfig = read("webdav.json") ?? WebDavConfig()
-        davStatus = davConfig.enabled ? "已开启" : "未开启"
+        davStatus = davConfig.enabled ? "" : "未开启"
         if UserDefaults.standard.object(forKey: "search_stop_count") != nil {
             searchStopCount = UserDefaults.standard.integer(forKey: "search_stop_count")
         }
@@ -292,8 +292,48 @@ final class LibraryStore: ObservableObject {
 
     func saveDavConfig(_ config: WebDavConfig) {
         davConfig = config
-        davStatus = config.enabled ? "已开启" : "未开启"
+        davStatus = config.enabled ? "" : "未开启"
         write(config, to: "webdav.json")
+    }
+
+    func updateCover(forTitleName titleName: String, cover: String) {
+        let clean = cover.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wk = TextFormat.titleKey(titleName)
+        guard !clean.isEmpty, !wk.isEmpty else { return }
+        var favChanged = false
+        for i in favorites.indices {
+            if TextFormat.titleKey(favorites[i].name) == wk && favorites[i].cover != clean {
+                favorites[i].cover = clean
+                favChanged = true
+            }
+        }
+        var histChanged = false
+        for i in history.indices {
+            if TextFormat.titleKey(history[i].title.name) == wk && history[i].title.cover != clean {
+                history[i].title.cover = clean
+                histChanged = true
+            }
+        }
+        if favChanged { write(favorites, to: "favorites.json") }
+        if histChanged { write(history, to: "history.json") }
+    }
+
+    func findSource(api: String, name: String) -> VideoSource? {
+        if !api.isEmpty, let hit = sources.first(where: { $0.api == api }) { return hit }
+        let want = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !want.isEmpty else { return nil }
+        if let exact = sources.first(where: { $0.name == want }) { return exact }
+        let wk = TextFormat.titleKey(want)
+        if !wk.isEmpty, let fuzzy = sources.first(where: { TextFormat.titleKey($0.name) == wk }) { return fuzzy }
+        return nil
+    }
+
+    func cachedCover(forTitleName titleName: String) -> String {
+        let wk = TextFormat.titleKey(titleName)
+        guard !wk.isEmpty else { return "" }
+        if let f = favorites.first(where: { TextFormat.titleKey($0.name) == wk && !$0.cover.isEmpty }) { return f.cover }
+        if let h = history.first(where: { TextFormat.titleKey($0.title.name) == wk && !$0.title.cover.isEmpty }) { return h.title.cover }
+        return ""
     }
 
     func applySync(favorites newFavs: [MediaTitle], history newHist: [WatchRecord]) {

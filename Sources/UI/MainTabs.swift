@@ -46,8 +46,9 @@ final class PosterImageLoader {
 struct RemotePosterImage: View {
     let urlString: String
     let titleName: String
+    @EnvironmentObject var library: LibraryStore
     @State private var image: UIImage?
-    @State private var loaded = false
+    @State private var loadedKey = ""
 
     var body: some View {
         ZStack {
@@ -64,22 +65,148 @@ struct RemotePosterImage: View {
         }
         .clipped()
         .task(id: "\(urlString)|\(titleName)") {
-            guard !loaded else { return }
-            if !urlString.isEmpty, let img = await PosterImageLoader.shared.load(urlString: urlString) {
-                await MainActor.run { self.image = img; self.loaded = true }
-                return
+            let key = "\(urlString)|\(titleName)"
+            if loadedKey == key && image != nil { return }
+            var candidates: [String] = []
+            if !urlString.isEmpty { candidates.append(urlString) }
+            let cached = library.cachedCover(forTitleName: titleName)
+            if !cached.isEmpty && !candidates.contains(cached) { candidates.append(cached) }
+            for c in candidates {
+                if let img = await PosterImageLoader.shared.load(urlString: c) {
+                    await MainActor.run { self.image = img; self.loadedKey = key }
+                    if c != urlString {
+                        await MainActor.run { library.updateCover(forTitleName: titleName, cover: c) }
+                    }
+                    return
+                }
             }
-            if let fallback = await CatalogService.shared.fetchDoubanPoster(title: titleName),
+            if let fallback = await CatalogService.shared.repairPoster(title: titleName, sources: library.sources),
                let img = await PosterImageLoader.shared.load(urlString: fallback) {
-                await MainActor.run { self.image = img; self.loaded = true }
+                await MainActor.run {
+                    self.image = img
+                    self.loadedKey = key
+                    library.updateCover(forTitleName: titleName, cover: fallback)
+                }
             }
         }
+    }
+}
+
+struct MarqueeText: View {
+    let text: String
+    var font: Font = .system(size: 12)
+    var color: Color = .secondary
+
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var animate = false
+
+    private let gap: CGFloat = 28
+    private var shouldScroll: Bool { textWidth > containerWidth + 2 && containerWidth > 10 }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                if shouldScroll {
+                    HStack(spacing: gap) {
+                        label
+                        label
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .offset(x: animate ? -(textWidth + gap) : 0)
+                    .animation(
+                        animate
+                            ? .linear(duration: max(4.0, Double(textWidth + gap) / 36.0)).repeatForever(autoreverses: false)
+                            : .default,
+                        value: animate
+                    )
+                } else {
+                    label
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .onAppear {
+                containerWidth = geo.size.width
+                restartIfNeeded()
+            }
+            .onChange(of: geo.size.width) { newW in
+                containerWidth = newW
+                restartIfNeeded()
+            }
+            .onChange(of: text) { _ in
+                animate = false
+                restartIfNeeded()
+            }
+        }
+        .frame(height: 16)
+        .clipped()
+        .background(
+            label
+                .fixedSize(horizontal: true, vertical: false)
+                .background(
+                    GeometryReader { tg in
+                        Color.clear
+                            .onAppear {
+                                textWidth = tg.size.width
+                                restartIfNeeded()
+                            }
+                            .onChange(of: tg.size.width) { newW in
+                                textWidth = newW
+                                restartIfNeeded()
+                            }
+                    }
+                )
+                .hidden()
+        )
+    }
+
+    private var label: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
+
+    private func restartIfNeeded() {
+        animate = false
+        guard textWidth > containerWidth + 2 && containerWidth > 10 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            if textWidth > containerWidth + 2 {
+                animate = true
+            }
+        }
+    }
+}
+
+struct SubPageHeader<Trailing: View>: View {
+    let title: String
+    @ViewBuilder let trailing: () -> Trailing
+
+    init(_ title: String, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.title = title
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(alignment: .center) {
+            Text(title)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer()
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+        .background(Color(.systemBackground))
     }
 }
 
 struct PosterCardView: View {
     let title: MediaTitle
     var subtitleOverride: String? = nil
+    var marqueeSubtitle: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -89,16 +216,22 @@ struct PosterCardView: View {
 
             Text(title.name)
                 .font(.system(size: 14))
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .padding(.top, 8)
 
-            Text(subtitleOverride ?? title.note)
-                .font(.system(size: 12))
-                .lineLimit(1)
-                .foregroundStyle(.secondary)
-                .padding(.top, 3)
+            let sub = subtitleOverride ?? title.note
+            if marqueeSubtitle {
+                MarqueeText(text: sub, font: .system(size: 12), color: .secondary)
+                    .padding(.top, 3)
+            } else {
+                Text(sub)
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 3)
+            }
         }
     }
 }
@@ -310,8 +443,20 @@ struct HomeTabView: View {
                                         .padding(.vertical, 16)
                                 }
                             }
+                            .scrollDismissesKeyboard(.immediately)
                             .refreshable { await reloadHot() }
                         }
+                    }
+
+                    // Tap anywhere outside the search bar/history dropdown to blur & dismiss keyboard
+                    if searchFocused {
+                        Color.black.opacity(0.001)
+                            .padding(.top, 52)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                searchFocused = false
+                                dismissKeyboard()
+                            }
                     }
 
                     // Search history dropdown
@@ -433,8 +578,10 @@ struct CatalogDetailScreen: View {
     private var displayActors: String { !actors.isEmpty ? actors : item.actors }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
+            SubPageHeader("影视详情")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 18) {
                     RemotePosterImage(urlString: item.cover, titleName: item.name)
                         .frame(width: 116, height: 168)
@@ -503,10 +650,10 @@ struct CatalogDetailScreen: View {
                     .lineSpacing(4)
             }
             .padding(20)
+            }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("影视详情")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
         .task {
             let doubanId = item.key.hasPrefix("douban:") ? String(item.key.dropFirst(7)) : item.remoteId
             guard !doubanId.isEmpty, doubanId.allSatisfy(\.isNumber) else { return }
@@ -539,6 +686,7 @@ struct PosterSearchScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            SubPageHeader("搜索结果")
             // Android 1:1 header: Bold keyword + "修改搜索词" button
             HStack(alignment: .center) {
                 Text(query)
@@ -591,8 +739,7 @@ struct PosterSearchScreen: View {
             }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("搜索结果")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
         .alert("修改搜索词", isPresented: $showEditAlert) {
             TextField("输入片名", text: $editDraft)
             Button("取消", role: .cancel) {}
@@ -693,6 +840,7 @@ struct AggregateSearchScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            SubPageHeader("播放来源")
             Text("已启用 \(library.sources.filter(\.enabled).count) 个片源")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
@@ -790,7 +938,8 @@ struct AggregateSearchScreen: View {
                                                     initialEpisodeIndex: 0,
                                                     startSeconds: rec?.seconds ?? 0,
                                                     isOffline: false,
-                                                    resumeEpisodeName: rec?.episodeName ?? ""
+                                                    resumeEpisodeName: rec?.episodeName ?? "",
+                                                    resumeLineName: rec?.lineName ?? ""
                                                 )
                                             } label: {
                                                 HStack(spacing: 12) {
@@ -833,8 +982,7 @@ struct AggregateSearchScreen: View {
             }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("播放来源")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
             PlayerScreen(launch: launch)
         }
@@ -947,31 +1095,52 @@ struct FavoritesTabView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var path = NavigationPath()
     @State private var syncing = false
+    @State private var activePlayer: PlayerLaunch?
+    @State private var showDavSheet = false
 
     private let gridColumns = [GridItem(.adaptive(minimum: 106, maximum: 170), spacing: 12)]
+
+    private var visibleDavStatus: String {
+        let s = library.davStatus.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s == "已开启" { return "" }
+        return s
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                HStack {
-                    Text(library.davStatus)
+                // Match Android followCloudBar: no "收藏" header, no "已开启", consistent sync button
+                HStack(spacing: 8) {
+                    Text(visibleDavStatus)
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer()
-                    if library.davConfig.enabled {
-                        Button { Task { await syncNow() } } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                Text(syncing ? "同步中" : "同步")
-                            }
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(brandBlue)
+                    Button {
+                        if library.davConfig.enabled {
+                            Task { await syncNow() }
+                        } else {
+                            showDavSheet = true
                         }
-                        .disabled(syncing)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 15, weight: .medium))
+                            Text(syncing ? "同步中" : "同步")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .foregroundStyle(brandBlue)
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(syncing)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.leading, 16)
+                .padding(.trailing, 8)
+                .padding(.top, 4)
+                .padding(.bottom, 2)
 
                 if library.favorites.isEmpty {
                     Spacer()
@@ -985,9 +1154,13 @@ struct FavoritesTabView: View {
                             ForEach(library.favorites) { item in
                                 ZStack(alignment: .topTrailing) {
                                     Button {
-                                        path.append(AppRoute.detail(item))
+                                        openFavorite(item)
                                     } label: {
-                                        PosterCardView(title: item, subtitleOverride: watchSummary(for: item))
+                                        PosterCardView(
+                                            title: item,
+                                            subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
+                                            marqueeSubtitle: true
+                                        )
                                     }
                                     .buttonStyle(.plain)
 
@@ -1011,10 +1184,38 @@ struct FavoritesTabView: View {
                 }
             }
             .background(Color(.systemBackground))
-            .navigationTitle("收藏")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarHidden(true)
+            .sheet(isPresented: $showDavSheet) { WebDavSettingsSheet() }
+            .fullScreenCover(item: $activePlayer) { launch in
+                PlayerScreen(launch: launch)
+            }
             .appDestinations()
         }
+    }
+
+    private func openFavorite(_ item: MediaTitle) {
+        let wk = TextFormat.titleKey(item.name)
+        if let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }) {
+            if let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName) {
+                var target = rec.title
+                if target.cover.isEmpty { target.cover = item.cover }
+                activePlayer = PlayerLaunch(
+                    title: target,
+                    source: src,
+                    initialLines: [],
+                    initialLineIndex: 0,
+                    initialEpisodeIndex: 0,
+                    startSeconds: rec.seconds,
+                    isOffline: false,
+                    resumeEpisodeName: rec.episodeName,
+                    resumeLineName: rec.lineName
+                )
+                return
+            }
+            path.append(AppRoute.aggregateSearch(rec.title.name))
+            return
+        }
+        path.append(AppRoute.detail(item))
     }
 
     private func watchSummary(for item: MediaTitle) -> String? {
@@ -1085,17 +1286,6 @@ struct ProfileTabView: View {
                             Text("WebDAV 同步")
                                 .font(.system(size: 16))
                                 .foregroundStyle(.primary)
-                            if library.davConfig.enabled {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "checkmark.circle.fill").font(.system(size: 12))
-                                    Text("已开启").font(.system(size: 12))
-                                }
-                                .foregroundStyle(brandBlue)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color(red: 0.87, green: 0.95, blue: 0.99))
-                                .clipShape(Capsule())
-                            }
                             Spacer()
                         }
                         .frame(height: 54)
@@ -1103,17 +1293,20 @@ struct ProfileTabView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        if library.davConfig.enabled { Task { await runSync() } }
-                        else { showDavSheet = true }
-                    } label: {
-                        Text(syncing ? "正在同步…" : library.davStatus)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 36)
+                    let statusText = syncing ? "正在同步…" : (library.davStatus == "已开启" ? "" : library.davStatus)
+                    if !statusText.isEmpty {
+                        Button {
+                            if library.davConfig.enabled { Task { await runSync() } }
+                            else { showDavSheet = true }
+                        } label: {
+                            Text(statusText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 36)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(syncing)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(syncing)
                 }
                 .padding(.horizontal, 20)
             }
@@ -1161,8 +1354,10 @@ struct DownloadsManageView: View {
     @State private var activePlayer: PlayerLaunch?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            SubPageHeader("离线下载")
             if downloader.tasks.isEmpty {
+                Spacer()
                 VStack(spacing: 10) {
                     Text("暂无离线下载任务，可在播放页点击“下载”缓存单集或批量选集。")
                         .font(.system(size: 14))
@@ -1170,6 +1365,7 @@ struct DownloadsManageView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
                 }
+                Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -1218,8 +1414,7 @@ struct DownloadsManageView: View {
             }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("离线下载")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
             PlayerScreen(launch: launch)
         }
@@ -1268,37 +1463,114 @@ struct DownloadsManageView: View {
 
 struct HistoryListView: View {
     @EnvironmentObject var library: LibraryStore
+    @State private var activePlayer: PlayerLaunch?
+    @State private var fallbackQuery: String?
+    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var activeDropdown: AnchorDropdownState?
+    @State private var showClearAlert = false
+
     private let gridColumns = [GridItem(.adaptive(minimum: 106, maximum: 170), spacing: 12)]
 
     var body: some View {
-        Group {
-            if library.history.isEmpty {
-                Text("暂无观看记录").font(.system(size: 16)).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: gridColumns, spacing: 14) {
-                        ForEach(library.history) { rec in
-                            NavigationLink(value: AppRoute.aggregateSearch(rec.title.name)) {
-                                PosterCardView(
-                                    title: rec.title,
-                                    subtitleOverride: "\(rec.episodeName) · 看到 \(TextFormat.clock(rec.seconds))"
-                                )
+        GeometryReader { rootGeo in
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0) {
+                    SubPageHeader("观看历史") {
+                        Button {
+                            if activeDropdown != nil { activeDropdown = nil; return }
+                            activeDropdown = AnchorDropdownState(
+                                items: [AnchorDropdownItem(id: "clear", label: "清空观看历史")],
+                                selectedId: "",
+                                anchorFrame: anchorFrames["history-more"] ?? .zero,
+                                minWidth: 144,
+                                maxHeight: 160,
+                                alignTrailing: true
+                            ) { picked in
+                                if picked == "clear" {
+                                    showClearAlert = true
+                                }
                             }
-                            .buttonStyle(.plain)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .trackDropdownAnchor("history-more", in: .named("history-root"))
+                    }
+
+                    if library.history.isEmpty {
+                        Spacer()
+                        Text("暂无观看记录").font(.system(size: 16)).foregroundStyle(.secondary)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: gridColumns, spacing: 14) {
+                                ForEach(library.history) { rec in
+                                    Button {
+                                        openHistoryRecord(rec)
+                                    } label: {
+                                        PosterCardView(
+                                            title: rec.title,
+                                            subtitleOverride: "\(rec.episodeName) · 看到 \(TextFormat.clock(rec.seconds))",
+                                            marqueeSubtitle: true
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
                         }
                     }
-                    .padding(16)
+                }
+
+                if let dd = activeDropdown {
+                    AnchorDropdownOverlay(state: dd, containerSize: rootGeo.size) {
+                        activeDropdown = nil
+                    }
                 }
             }
+            .coordinateSpace(name: "history-root")
+            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("观看历史")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !library.history.isEmpty {
-                Button("清空", role: .destructive) { library.clearHistory() }
+        .navigationBarHidden(true)
+        .fullScreenCover(item: $activePlayer) { launch in
+            PlayerScreen(launch: launch)
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { fallbackQuery != nil },
+            set: { if !$0 { fallbackQuery = nil } }
+        )) {
+            if let q = fallbackQuery {
+                AggregateSearchScreen(initialQuery: q)
             }
         }
+        .alert("清空观看历史？", isPresented: $showClearAlert) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) { library.clearHistory() }
+        }
+    }
+
+    private func openHistoryRecord(_ rec: WatchRecord) {
+        if let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName) {
+            activePlayer = PlayerLaunch(
+                title: rec.title,
+                source: src,
+                initialLines: [],
+                initialLineIndex: 0,
+                initialEpisodeIndex: 0,
+                startSeconds: rec.seconds,
+                isOffline: false,
+                resumeEpisodeName: rec.episodeName,
+                resumeLineName: rec.lineName
+            )
+            return
+        }
+        fallbackQuery = rec.title.name
     }
 }
 
@@ -1328,7 +1600,9 @@ struct SourcesManageView: View {
     var body: some View {
         GeometryReader { rootGeo in
             ZStack(alignment: .topLeading) {
-                ScrollView {
+                VStack(spacing: 0) {
+                    SubPageHeader("片源管理")
+                    ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         // 1. 浏览规则库
                         NavigationLink(value: AppRoute.ruleRepository) {
@@ -1442,6 +1716,7 @@ struct SourcesManageView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
+                    }
                 }
 
                 if let dd = activeDropdown {
@@ -1454,8 +1729,7 @@ struct SourcesManageView: View {
             .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("片源管理")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
         .alert("移除 \(removeTarget?.name ?? "")？", isPresented: Binding(
             get: { removeTarget != nil },
             set: { if !$0 { removeTarget = nil } }
@@ -1538,8 +1812,10 @@ struct RuleRepositoryView: View {
     private var missingCount: Int { catalog.filter { !installedApis.contains($0.api) }.count }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
+            SubPageHeader("规则库")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
                 Button {
                     _ = library.installSources(catalog)
                 } label: {
@@ -1576,10 +1852,10 @@ struct RuleRepositoryView: View {
                 }
             }
             .padding(16)
+            }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("规则库")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(true)
     }
 }
 

@@ -1,6 +1,23 @@
 import SwiftUI
+import UIKit
 
 let brandBlue = Color(red: 0.0, green: 0.451, blue: 0.608) // #00739B
+
+// Keep iOS interactive edge-swipe back gesture active when navigation bars are hidden
+extension UINavigationController: UIGestureRecognizerDelegate {
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        viewControllers.count > 1
+    }
+}
+
+func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
 
 enum AppRoute: Hashable {
     case detail(MediaTitle)

@@ -697,95 +697,99 @@ struct AggregateSearchScreen: View {
                         .padding(.top, 4)
                         .padding(.bottom, 10)
 
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 10) {
                         ForEach(buckets.indices, id: \.self) { idx in
                             let b = buckets[idx]
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 8) {
-                                    // Whole row tap to toggle expand (matches Android)
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.14)) {
+                            VStack(spacing: 0) {
+                                Button {
+                                    if !b.items.isEmpty {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
                                             buckets[idx].expanded.toggle()
                                         }
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Text(b.source.name)
-                                                .font(.system(size: 15, weight: .medium))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(2)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                                            Text(b.speedText.isEmpty ? b.status : "\(b.status) · \(b.speedText)")
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(b.verified ? brandBlue : .secondary)
-                                                .lineLimit(2)
-                                                .frame(width: 118, alignment: .leading)
-                                        }
-                                        .frame(minHeight: 54)
-                                        .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
-
-                                    Menu {
-                                        Button("重新搜索") { retrySingle(b.source) }
-                                        if !b.error.isEmpty {
-                                            Button("错误详情") {
-                                                errorAlertTitle = b.source.name
-                                                errorAlertMsg = b.error
-                                                showErrorAlert = true
-                                            }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(b.source.name)
+                                                .font(.system(size: 16, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                            Text(b.speedText.isEmpty ? b.status : "\(b.status) · \(b.speedText)")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(b.verified ? brandBlue : (b.error.isEmpty ? .secondary : Color(red: 0.71, green: 0.14, blue: 0.09)))
                                         }
-                                    } label: {
-                                        Image(systemName: "ellipsis")
-                                            .font(.system(size: 16))
-                                            .foregroundStyle(brandBlue)
-                                            .frame(width: 40, height: 44)
+                                        Spacer()
+                                        if !b.items.isEmpty {
+                                            Image(systemName: b.expanded ? "chevron.up" : "chevron.down")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("重新搜索") { retrySingle(b.source) }
+                                    if !b.error.isEmpty {
+                                        Button("错误详情") {
+                                            errorAlertTitle = b.source.name
+                                            errorAlertMsg = b.error
+                                            showErrorAlert = true
+                                        }
                                     }
                                 }
 
-                                if b.expanded {
-                                    if b.items.isEmpty {
-                                        Text("暂无结果")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.leading, 8)
-                                            .padding(.bottom, 12)
-                                    } else {
-                                        VStack(spacing: 8) {
-                                            ForEach(b.items) { item in
-                                                Button {
-                                                    activePlayer = PlayerLaunch(
-                                                        title: item,
-                                                        source: b.source,
-                                                        initialLines: [],
-                                                        initialLineIndex: 0,
-                                                        initialEpisodeIndex: 0,
-                                                        startSeconds: 0,
-                                                        isOffline: false
-                                                    )
-                                                } label: {
-                                                    VStack(alignment: .leading, spacing: 3) {
-                                                        Text("\(item.name) · 选集")
-                                                            .font(.system(size: 13, weight: .medium))
+                                if b.expanded && !b.items.isEmpty {
+                                    Divider().padding(.horizontal, 14)
+                                    VStack(spacing: 0) {
+                                        ForEach(b.items) { item in
+                                            Button {
+                                                let wk = TextFormat.titleKey(item.name)
+                                                let rec = library.history.first { TextFormat.titleKey($0.title.name) == wk }
+                                                activePlayer = PlayerLaunch(
+                                                    title: item,
+                                                    source: b.source,
+                                                    initialLines: [],
+                                                    initialLineIndex: 0,
+                                                    initialEpisodeIndex: 0,
+                                                    startSeconds: rec?.seconds ?? 0,
+                                                    isOffline: false,
+                                                    resumeEpisodeName: rec?.episodeName ?? ""
+                                                )
+                                            } label: {
+                                                HStack(spacing: 12) {
+                                                    RemotePosterImage(urlString: item.cover, titleName: item.name)
+                                                        .frame(width: 46, height: 62)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                                                    VStack(alignment: .leading, spacing: 4) {
+                                                        Text(item.name)
+                                                            .font(.system(size: 15, weight: .medium))
                                                             .foregroundStyle(.primary)
                                                             .lineLimit(1)
-                                                        Text(b.verified ? "首集通过\(b.speedText.isEmpty ? "" : " · \(b.speedText)")" : "播放待验证")
-                                                            .font(.system(size: 12))
-                                                            .foregroundStyle(.secondary)
+                                                        if !item.note.isEmpty {
+                                                            Text(item.note)
+                                                                .font(.system(size: 13))
+                                                                .foregroundStyle(.secondary)
+                                                                .lineLimit(1)
+                                                        }
                                                     }
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                    .padding(.horizontal, 16)
-                                                    .padding(.vertical, 12)
-                                                    .background(Color(red: 0.95, green: 0.96, blue: 0.97))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                                    Spacer()
+                                                    Image(systemName: "play.circle.fill")
+                                                        .font(.system(size: 26))
+                                                        .foregroundStyle(brandBlue)
                                                 }
-                                                .buttonStyle(.plain)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 10)
+                                                .contentShape(Rectangle())
                                             }
+                                            .buttonStyle(.plain)
                                         }
-                                        .padding(.bottom, 10)
                                     }
                                 }
                             }
+                            .background(Color(red: 0.96, green: 0.97, blue: 0.98))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                     }
                 }

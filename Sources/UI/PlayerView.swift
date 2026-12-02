@@ -11,6 +11,7 @@ struct PlayerLaunch: Identifiable, Hashable {
     let initialEpisodeIndex: Int
     let startSeconds: Double
     let isOffline: Bool
+    var resumeEpisodeName: String = ""
 }
 
 struct AVPlayerSurfaceView: UIViewRepresentable {
@@ -416,8 +417,24 @@ struct PlayerScreen: View {
                     let fetched = try await CatalogService.shared.fetchLines(source: src, item: launch.title)
                     await MainActor.run {
                         lines = fetched
-                        lineIndex = 0; episodeIndex = 0
-                        playCurrent(seekTo: launch.startSeconds)
+                        var targetLine = 0
+                        var targetEp = 0
+                        var targetSec = launch.startSeconds
+                        let wantEp = TextFormat.titleKey(launch.resumeEpisodeName)
+                        if !wantEp.isEmpty {
+                            outer: for (li, l) in fetched.enumerated() {
+                                for (ei, ep) in l.episodes.enumerated() {
+                                    if TextFormat.titleKey(ep.name) == wantEp {
+                                        targetLine = li; targetEp = ei
+                                        break outer
+                                    }
+                                }
+                            }
+                        } else {
+                            targetSec = 0
+                        }
+                        lineIndex = targetLine; episodeIndex = targetEp
+                        playCurrent(seekTo: targetSec)
                     }
                 } catch {
                     await MainActor.run {

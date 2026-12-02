@@ -1,18 +1,33 @@
 import Foundation
 
+final class PermissiveMediaTLSDelegate: NSObject, URLSessionDelegate {
+    static let shared = PermissiveMediaTLSDelegate()
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+}
+
 final class CatalogService {
     static let shared = CatalogService()
 
     private let session: URLSession
     private let posterCache = NSCache<NSString, NSString>()
-    private let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+    private let ua = "Coachpotato/0.5.6"
+    private let doubanApiUA = "Mozilla/5.0 (Linux; Android) Coachpotato/0.5.6"
+    private let doubanApiReferer = "https://m.douban.com/tv/"
 
     private init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 25
         cfg.httpMaximumConnectionsPerHost = 12
-        self.session = URLSession(configuration: cfg)
+        self.session = URLSession(configuration: cfg, delegate: PermissiveMediaTLSDelegate.shared, delegateQueue: nil)
     }
 
     // MARK: - Douban Hot Feed (Channel + Area + Year + Pagination + Meta)
@@ -80,8 +95,9 @@ final class CatalogService {
         }
 
         var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+        req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+        req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
         let (data, _) = try await session.data(for: req)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return HotPageResult(items: [], nextStart: start, hasMore: false)
@@ -131,8 +147,9 @@ final class CatalogService {
         for ep in ["tv", "movie"] {
             guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/\(ep)/\(doubanId)") else { continue }
             var req = URLRequest(url: url)
-            req.setValue(ua, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+            req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+            req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+            req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
             if let (data, _) = try? await session.data(for: req),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let intro = TextFormat.plain(obj["intro"] as? String)
@@ -185,23 +202,26 @@ final class CatalogService {
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         guard let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") else { return nil }
         var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+        req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
         do {
             let (data, _) = try await session.data(for: req)
             if let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
                 var fallback = ""
-                for row in arr {
+                for row in arr.prefix(20) {
                     let type = (row["type"] as? String) ?? ""
-                    if type == "celebrity" { continue }
-                    let img = (row["img"] as? String) ?? ""
-                    guard !img.isEmpty else { continue }
-                    let rt = TextFormat.titleKey(row["title"] as? String)
-                    if rt == key {
+                    if type != "movie" { continue }
+                    var img = ((row["img"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if img.hasPrefix("http://") { img = "https://" + img.dropFirst(7) }
+                    guard img.hasPrefix("https://") else { continue }
+                    let rt = TextFormat.titleKey(TextFormat.plain(row["title"] as? String))
+                    let st = TextFormat.titleKey(TextFormat.plain(row["sub_title"] as? String))
+                    if rt == key || st == key {
                         posterCache.setObject(img as NSString, forKey: key as NSString)
                         return img
                     }
-                    if fallback.isEmpty && (rt.contains(key) || key.contains(rt)) { fallback = img }
+                    if fallback.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) { fallback = img }
                 }
                 if !fallback.isEmpty {
                     posterCache.setObject(fallback as NSString, forKey: key as NSString)

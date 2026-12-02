@@ -34,7 +34,7 @@ final class DownloadEngine: ObservableObject {
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 60
         cfg.httpMaximumConnectionsPerHost = 16
-        self.session = URLSession(configuration: cfg)
+        self.session = URLSession(configuration: cfg, delegate: PermissiveMediaTLSDelegate.shared, delegateQueue: nil)
 
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         self.outputDir = docs.appendingPathComponent("Downloads", isDirectory: true)

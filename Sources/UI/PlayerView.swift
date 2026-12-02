@@ -301,6 +301,17 @@ struct PlayerScreen: View {
             if showControls {
                 VStack {
                     HStack {
+                        Button {
+                            if isFullscreen { isFullscreen = false } else { dismiss() }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
                         Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
                             .font(.subheadline.bold())
                             .foregroundStyle(.white)

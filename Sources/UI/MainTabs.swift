@@ -8,29 +8,33 @@ final class PosterImageLoader {
     static let shared = PosterImageLoader()
     private let cache = NSCache<NSString, UIImage>()
     private let session: URLSession
-    private let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+    private let doubanArtUA = "Mozilla/5.0 (Linux; Android) Coachpotato/0.5.10"
+    private let defaultUA = "Coachpotato/0.5.10"
 
     private init() {
         cache.countLimit = 240
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForRequest = 8
         cfg.httpMaximumConnectionsPerHost = 12
-        self.session = URLSession(configuration: cfg)
+        self.session = URLSession(configuration: cfg, delegate: PermissiveMediaTLSDelegate.shared, delegateQueue: nil)
     }
 
     func load(urlString: String) async -> UIImage? {
         var normalized = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalized.hasPrefix("//") { normalized = "https:\(normalized)" }
+        else if normalized.hasPrefix("http://") { normalized = "https://" + normalized.dropFirst(7) }
         guard !normalized.isEmpty else { return nil }
         if let hit = cache.object(forKey: normalized as NSString) { return hit }
         guard let url = URL(string: normalized) else { return nil }
         var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        req.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
         let host = (url.host ?? "").lowercased()
-        if host.contains("douban") {
-            req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+        if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
+            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            req.setValue(doubanArtUA, forHTTPHeaderField: "User-Agent")
+        } else {
+            req.setValue(defaultUA, forHTTPHeaderField: "User-Agent")
         }
+        req.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
         do {
             let (data, resp) = try await session.data(for: req)
             if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
@@ -46,6 +50,7 @@ final class PosterImageLoader {
 struct RemotePosterImage: View {
     let urlString: String
     let titleName: String
+    var preferDouban: Bool = false
     @EnvironmentObject var library: LibraryStore
     @State private var image: UIImage?
     @State private var loadedKey = ""
@@ -64,28 +69,41 @@ struct RemotePosterImage: View {
             }
         }
         .clipped()
-        .task(id: "\(urlString)|\(titleName)") {
-            let key = "\(urlString)|\(titleName)"
+        .task(id: "\(urlString)|\(titleName)|\(preferDouban)") {
+            let key = "\(urlString)|\(titleName)|\(preferDouban)"
             if loadedKey == key && image != nil { return }
             var candidates: [String] = []
             if !urlString.isEmpty { candidates.append(urlString) }
             let cached = library.cachedCover(forTitleName: titleName)
             if !cached.isEmpty && !candidates.contains(cached) { candidates.append(cached) }
+            var loadedFromUrl = ""
             for c in candidates {
                 if let img = await PosterImageLoader.shared.load(urlString: c) {
                     await MainActor.run { self.image = img; self.loadedKey = key }
+                    loadedFromUrl = c
                     if c != urlString {
                         await MainActor.run { library.updateCover(forTitleName: titleName, cover: c) }
                     }
-                    return
+                    break
                 }
             }
-            if let fallback = await CatalogService.shared.repairPoster(title: titleName, sources: library.sources),
-               let img = await PosterImageLoader.shared.load(urlString: fallback) {
-                await MainActor.run {
-                    self.image = img
-                    self.loadedKey = key
-                    library.updateCover(forTitleName: titleName, cover: fallback)
+            if loadedFromUrl.isEmpty {
+                if let fallback = await CatalogService.shared.repairPoster(title: titleName, sources: library.sources),
+                   let img = await PosterImageLoader.shared.load(urlString: fallback) {
+                    await MainActor.run {
+                        self.image = img
+                        self.loadedKey = key
+                        library.updateCover(forTitleName: titleName, cover: fallback)
+                    }
+                }
+            } else if preferDouban && !loadedFromUrl.lowercased().contains("doubanio.com") {
+                if let douban = await CatalogService.shared.fetchDoubanPoster(title: titleName),
+                   let img = await PosterImageLoader.shared.load(urlString: douban) {
+                    await MainActor.run {
+                        self.image = img
+                        self.loadedKey = key
+                        library.updateCover(forTitleName: titleName, cover: douban)
+                    }
                 }
             }
         }
@@ -210,7 +228,7 @@ struct PosterCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            RemotePosterImage(urlString: title.cover, titleName: title.name)
+            RemotePosterImage(urlString: title.cover, titleName: title.name, preferDouban: marqueeSubtitle)
                 .aspectRatio(0.71, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
 

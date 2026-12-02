@@ -322,7 +322,8 @@ final class CatalogService {
     }
 
     private func extractHiddenInput(_ html: String, id: String) -> String {
-        let pattern = #"id=""# + NSRegularExpression.escapedPattern(for: id) + #""[^>]*value="([^"]*)"|value="([^"]*)"[^>]*id=""# + NSRegularExpression.escapedPattern(for: id) + #"""#
+        let esc = NSRegularExpression.escapedPattern(for: id)
+        let pattern = "id=\"" + esc + "\"[^>]*value=\"([^\"]*)\"|value=\"([^\"]*)\"[^>]*id=\"" + esc + "\""
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
         let ns = html as NSString
         guard let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)) else { return "" }

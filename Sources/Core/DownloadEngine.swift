@@ -623,23 +623,32 @@ final class DownloadEngine: ObservableObject {
         }
         if plan.initURL != nil { _ = try await hs.getInit() }
 
-        let cursorLock = NSLock()
-        var bgCursor = 0
-        var lastSaved = exDone
+        final class CursorBox: @unchecked Sendable {
+            let l = NSLock()
+            var bgCursor = 0
+            var lastSaved: Int
+            init(saved: Int) { self.lastSaved = saved }
+            func next(hs: HlsDownloadSession) -> Int? {
+                l.lock(); defer { l.unlock() }
+                return hs.nextBackgroundIndex(cursor: &bgCursor)
+            }
+            func shouldSave(done: Int) -> Bool {
+                l.lock(); defer { l.unlock() }
+                if done - lastSaved >= 16 { lastSaved = done; return true }
+                return false
+            }
+        }
+        let cursorBox = CursorBox(saved: exDone)
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<hlsTaskConcurrency {
                 group.addTask { [weak self] in
                     while !Task.isCancelled {
-                        cursorLock.lock()
-                        let next = hs.nextBackgroundIndex(cursor: &bgCursor)
-                        cursorLock.unlock()
-                        guard let idx = next else { break }
+                        guard let idx = cursorBox.next(hs: hs) else { break }
                         _ = try await hs.getOrFetch(idx, prioritizeAhead: false)
                         let d = hs.doneCount
                         let b = hs.totalBytes
-                        let saveNow = (d - lastSaved) >= 16
-                        if saveNow { lastSaved = d }
+                        let saveNow = cursorBox.shouldSave(done: d)
                         self?.updateTask(item.id, save: saveNow, force: false) { t in
                             t.doneUnits = d; t.totalUnits = total; t.bytes = b
                             t.progress = min(99.5, Double(d) * 100.0 / Double(total))
@@ -1018,8 +1027,8 @@ final class DownloadEngine: ObservableObject {
 
     private func extractHexIV(_ line: String) -> Data? {
         guard let r = line.range(of: #"IV=0[xX]([0-9a-fA-F]+)"#, options: .regularExpression) else { return nil }
-        var hex = String(line[r]).dropFirst(5)
-        if hex.count < 32 { hex = Substring(String(repeating: "0", count: 32 - hex.count) + hex) }
+        var hex = String(String(line[r]).dropFirst(5))
+        if hex.count < 32 { hex = String(repeating: "0", count: 32 - hex.count) + hex }
         let s = String(hex.suffix(32))
         var out = Data(capacity: 16)
         var i = s.startIndex

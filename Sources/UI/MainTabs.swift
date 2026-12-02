@@ -1487,7 +1487,9 @@ struct FavoritesTabView: View {
             }
             .background(Color.white)
             .navigationBarHidden(true)
-            .sheet(isPresented: $showDavSheet) { WebDavSettingsSheet() }
+            .floatingDialog(isPresented: $showDavSheet) {
+                WebDavSettingsSheet { showDavSheet = false }
+            }
             .fullScreenCover(item: $activePlayer) { launch in
                 PlayerScreen(launch: launch) { workName in
                     path.append(AppRoute.aggregateSearch(workName))
@@ -1643,7 +1645,9 @@ struct ProfileTabView: View {
             }
             .background(Color.white)
             .navigationBarHidden(true)
-            .sheet(isPresented: $showDavSheet) { WebDavSettingsSheet() }
+            .floatingDialog(isPresented: $showDavSheet) {
+                WebDavSettingsSheet { showDavSheet = false }
+            }
             .appDestinations()
         }
         .onChange(of: resetToken) { _ in
@@ -2149,71 +2153,94 @@ struct SourcesManageView: View {
                 }
             }
         }
-        .sheet(isPresented: $showManualImport) {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    TextField("名称（直接填写采集接口时使用）", text: $manualName)
-                        .font(.system(size: 15))
-                        .padding(12)
-                        .background(pillInactiveColor)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .floatingDialog(isPresented: $showManualImport) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("导入影视源")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(inkColor)
+                    .padding(.bottom, 2)
 
-                    TextEditor(text: $manualInput)
-                        .font(.system(size: 14))
-                        .frame(minHeight: 130)
-                        .padding(8)
-                        .scrollContentBackground(.hidden)
-                        .background(pillInactiveColor)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .overlay(alignment: .topLeading) {
-                            if manualInput.isEmpty {
-                                Text("粘贴 HTTPS 配置地址、采集接口或 JSON")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(secondaryColor.opacity(0.7))
-                                    .padding(14)
-                                    .allowsHitTesting(false)
-                            }
+                TextField("名称（直接填写采集接口时使用）", text: $manualName)
+                    .font(.system(size: 15))
+                    .foregroundStyle(inkColor)
+                    .padding(12)
+                    .background(pillInactiveColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                TextEditor(text: $manualInput)
+                    .font(.system(size: 14))
+                    .foregroundStyle(inkColor)
+                    .frame(height: 116)
+                    .padding(8)
+                    .scrollContentBackground(.hidden)
+                    .background(pillInactiveColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .overlay(alignment: .topLeading) {
+                        if manualInput.isEmpty {
+                            Text("粘贴 HTTPS 配置地址、采集接口或 JSON")
+                                .font(.system(size: 14))
+                                .foregroundStyle(secondaryColor.opacity(0.75))
+                                .padding(14)
+                                .allowsHitTesting(false)
                         }
+                    }
 
+                HStack(spacing: 8) {
                     Spacer()
-                }
-                .padding(20)
-                .navigationTitle("导入影视源")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { showManualImport = false } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("导入") {
-                            let name = manualName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let input = manualInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            showManualImport = false
-                            guard !input.isEmpty else { return }
-                            importing = true
-                            Task {
-                                do {
-                                    let res = try await CatalogService.shared.importSources(rawInput: input, customName: name)
-                                    await MainActor.run {
-                                        let added = library.installSources(res.sources)
-                                        var lines = ["导入 \(added) 个影视规则；跳过 \(res.skipped.count) 个其他格式"]
-                                        lines.append(contentsOf: res.skipped.prefix(8))
-                                        importReport = lines.joined(separator: "\n")
-                                        importing = false
-                                    }
-                                } catch {
-                                    await MainActor.run {
-                                        importReport = "导入失败：\(error.localizedDescription)"
-                                        importing = false
-                                    }
+
+                    Button {
+                        dismissKeyboard()
+                        showManualImport = false
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 14))
+                            .foregroundStyle(brandBlue)
+                            .padding(.horizontal, 12)
+                            .frame(height: 42)
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                    let trimmedInput = manualInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button {
+                        let name = manualName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let input = trimmedInput
+                        dismissKeyboard()
+                        showManualImport = false
+                        guard !input.isEmpty else { return }
+                        importing = true
+                        Task {
+                            do {
+                                let res = try await CatalogService.shared.importSources(rawInput: input, customName: name)
+                                await MainActor.run {
+                                    let added = library.installSources(res.sources)
+                                    var lines = ["导入 \(added) 个影视规则；跳过 \(res.skipped.count) 个其他格式"]
+                                    lines.append(contentsOf: res.skipped.prefix(8))
+                                    importReport = lines.joined(separator: "\n")
+                                    importing = false
+                                }
+                            } catch {
+                                await MainActor.run {
+                                    importReport = "导入失败：\(error.localizedDescription)"
+                                    importing = false
                                 }
                             }
                         }
-                        .disabled(manualInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } label: {
+                        Text("导入")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 42)
+                            .background(trimmedInput.isEmpty ? secondaryColor.opacity(0.45) : brandBlue)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
+                    .buttonStyle(.plain)
+                    .disabled(trimmedInput.isEmpty)
                 }
+                .padding(.top, 4)
             }
-            .presentationDetents([.medium])
         }
     }
 }
@@ -2288,7 +2315,7 @@ struct RuleRepositoryView: View {
 
 struct WebDavSettingsSheet: View {
     @EnvironmentObject var library: LibraryStore
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void
     @State private var cfg = WebDavConfig()
     @State private var testing = false
     @State private var statusMessage = ""
@@ -2356,7 +2383,8 @@ struct WebDavSettingsSheet: View {
                 Spacer()
 
                 Button {
-                    dismiss()
+                    dismissKeyboard()
+                    onClose()
                 } label: {
                     Text("关闭")
                         .font(.system(size: 14))
@@ -2381,16 +2409,11 @@ struct WebDavSettingsSheet: View {
                 .disabled(testing)
             }
             .padding(.top, 6)
-
-            Spacer(minLength: 0)
         }
-        .padding(20)
-        .background(Color.white)
         .onAppear {
             cfg = library.davConfig
             if cfg.url.isEmpty { cfg.enabled = true }
         }
-        .presentationDetents([.height(390)])
     }
 
     private func saveAndSync() {
@@ -2402,6 +2425,7 @@ struct WebDavSettingsSheet: View {
             return
         }
         next.enabled = true
+        dismissKeyboard()
         library.saveDavConfig(next)
         testing = true
         statusMessage = "正在加载云端数据…"
@@ -2413,8 +2437,8 @@ struct WebDavSettingsSheet: View {
                     library.davStatus = ""
                     statusMessage = "同步完成（收藏 \(res.favorites.count) 条 · 历史 \(res.history.count) 条）"
                     testing = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        onClose()
                     }
                 }
             } catch {
@@ -2429,9 +2453,10 @@ struct WebDavSettingsSheet: View {
 
     private func disconnectSync() {
         let cleared = WebDavConfig(url: "", username: "", password: "", enabled: false)
+        dismissKeyboard()
         library.saveDavConfig(cleared)
         cfg = cleared
         statusMessage = ""
-        dismiss()
+        onClose()
     }
 }

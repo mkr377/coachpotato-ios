@@ -333,6 +333,36 @@ final class CatalogService {
         return try await fetchMacCmsLines(source: source, remoteId: item.remoteId)
     }
 
+    /// Seamless fallback when a saved history source host is reset/down: concurrently find the first working source with matching title & playable stream.
+    func findWorkingFallback(titleName: String, excludeApi: String, sources: [VideoSource]) async -> (source: VideoSource, title: MediaTitle, lines: [MediaLine])? {
+        let workTitle = titleName.components(separatedBy: " · ").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? titleName
+        let wk = TextFormat.titleKey(workTitle)
+        let pool = sources.filter { $0.enabled && $0.api != excludeApi }
+        guard !pool.isEmpty, !wk.isEmpty else { return nil }
+
+        return await withTaskGroup(of: (VideoSource, MediaTitle, [MediaLine])?.self) { group in
+            for src in pool {
+                group.addTask {
+                    guard let found = try? await self.search(source: src, keyword: workTitle),
+                          let picked = found.first(where: { TextFormat.titleKey($0.name) == wk }) ?? found.first,
+                          let lines = try? await self.fetchLines(source: src, item: picked),
+                          let firstEp = lines.first?.episodes.first,
+                          (try? await self.probeSpeed(mediaUrl: firstEp.url)) != nil else {
+                        return nil
+                    }
+                    return (src, picked, lines)
+                }
+            }
+            for await res in group {
+                if let hit = res {
+                    group.cancelAll()
+                    return hit
+                }
+            }
+            return nil
+        }
+    }
+
     // MARK: - MacCMS HTTP JSON
 
     private func buildMacCmsURL(api: String, key: String, value: String) throws -> URL {
@@ -345,13 +375,43 @@ final class CatalogService {
         return url
     }
 
+    private static func mirrorApis(for api: String) -> [String] {
+        let low = api.lowercased()
+        if low.contains("ffzy5.tv") || low.contains("ffzy.tv") {
+            let isM3u8Only = low.contains("ffm3u8")
+            let fallback = isM3u8Only
+                ? "https://api.ffzyapi.com/api.php/provide/vod/from/ffm3u8/at/json/"
+                : "https://api.ffzyapi.com/api.php/provide/vod/"
+            return [api, fallback]
+        }
+        return [api]
+    }
+
+    private func fetchMacCmsJSON(api: String, key: String, value: String) async throws -> [String: Any] {
+        var lastError: Error?
+        for candidateApi in Self.mirrorApis(for: api) {
+            do {
+                let url = try buildMacCmsURL(api: candidateApi, key: key, value: value)
+                var req = URLRequest(url: url)
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
+                req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await session.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "片源 HTTP \(http.statusCode)"])
+                }
+                if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    return root
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? URLError(.cannotConnectToHost)
+    }
+
     private func searchMacCms(source: VideoSource, keyword: String) async throws -> [MediaTitle] {
-        let url = try buildMacCmsURL(api: source.api, key: "wd", value: keyword)
-        var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await session.data(for: req)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["list"] as? [[String: Any]] else { return [] }
+        let root = try await fetchMacCmsJSON(api: source.api, key: "wd", value: keyword)
+        guard let list = root["list"] as? [[String: Any]] else { return [] }
         var out: [MediaTitle] = []
         for o in list.prefix(60) {
             let id = "\(o["vod_id"] ?? "")"
@@ -376,12 +436,8 @@ final class CatalogService {
     }
 
     private func fetchMacCmsLines(source: VideoSource, remoteId: String) async throws -> [MediaLine] {
-        let url = try buildMacCmsURL(api: source.api, key: "ids", value: remoteId)
-        var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await session.data(for: req)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["list"] as? [[String: Any]],
+        let root = try await fetchMacCmsJSON(api: source.api, key: "ids", value: remoteId)
+        guard let list = root["list"] as? [[String: Any]],
               let row = list.first(where: { "\($0["vod_id"] ?? "")" == remoteId }) ?? list.first else {
             throw NSError(domain: "Coachpotato", code: -1, userInfo: [NSLocalizedDescriptionKey: "详情未返回影片数据"])
         }

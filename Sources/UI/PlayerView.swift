@@ -69,6 +69,11 @@ struct PlayerScreen: View {
     @State private var activeDropdown: AnchorDropdownState?
     @State private var resolvedTitle: MediaTitle?
 
+    // Seek thumbnail preview (1:1 Android FrameThumbnails + seekPreviewCard)
+    @State private var frameGrabber: FrameThumbnailGrabber?
+    @State private var previewImage: UIImage?
+    @State private var previewFromSlider = false
+
     // Gesture feedback
     @State private var gestureHint = ""
     @State private var dragMode = 0 // 0=none, 1=seek, 2=brightness, 3=volume
@@ -420,6 +425,58 @@ struct PlayerScreen: View {
                 Spacer()
             }
             .allowsHitTesting(!errorText.isEmpty)
+
+            // 1:1 Android seekPreviewCard (156x88 frame + time, bottom-aligned, follows slider or centers on gesture)
+            if isScrubbing && durationSeconds > 0 {
+                let cardW: CGFloat = 164
+                let ratio = CGFloat(min(1, max(0, scrubSeconds / max(1, durationSeconds))))
+                let sliderStartX: CGFloat = 4 + 48 + 44 + 7
+                let rightButtonsW: CGFloat = (wide || isFullscreen) ? (48 + 48 + 11) : (48 + 11)
+                let trackW = max(1, width - sliderStartX - rightButtonsW)
+                let desiredCenter = previewFromSlider ? (sliderStartX + ratio * trackW) : (width / 2.0)
+                let leftX = max(8, min(max(8, width - cardW - 8), desiredCenter - cardW / 2.0))
+
+                VStack {
+                    Spacer()
+                    VStack(spacing: 3) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color(red: 12.0 / 255.0, green: 18.0 / 255.0, blue: 24.0 / 255.0))
+                            if let previewImage {
+                                Image(uiImage: previewImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 156, height: 88)
+                                    .clipped()
+                            } else {
+                                Text("正在预览…")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color(red: 184.0 / 255.0, green: 204.0 / 255.0, blue: 216.0 / 255.0))
+                            }
+                        }
+                        .frame(width: 156, height: 88)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+
+                        Text(TextFormat.clock(scrubSeconds))
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 4)
+                    .padding(.bottom, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color(red: 20.0 / 255.0, green: 30.0 / 255.0, blue: 40.0 / 255.0).opacity(0.93))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.white.opacity(0.25), lineWidth: 1)
+                    )
+                    .offset(x: leftX)
+                    .padding(.bottom, 10)
+                }
+                .allowsHitTesting(false)
+            }
         }
         .frame(width: width, height: height)
         .background(Color.black)
@@ -446,12 +503,16 @@ struct PlayerScreen: View {
                 enabled: durationSeconds > 0,
                 onScrubChanged: { val in
                     isScrubbing = true
+                    previewFromSlider = true
                     scrubSeconds = val
+                    requestPreviewFrame(at: val)
                 },
                 onScrubEnded: { val in
+                    frameGrabber?.cancelPending()
                     scrubSeconds = val
                     seekTo(val)
                     isScrubbing = false
+                    previewImage = nil
                 }
             )
 
@@ -687,9 +748,42 @@ struct PlayerScreen: View {
                         playCurrent(seekTo: targetSec)
                     }
                 } catch {
-                    await MainActor.run {
-                        loadingText = ""
-                        errorText = error.localizedDescription
+                    // Seamless cross-source fallback if saved source host was reset/unavailable
+                    await MainActor.run { loadingText = "原片源连接异常，正在自动切换可用片源…" }
+                    if let fallback = await CatalogService.shared.findWorkingFallback(
+                        titleName: launch.title.name,
+                        excludeApi: src.api,
+                        sources: library.sources
+                    ) {
+                        await MainActor.run {
+                            var merged = fallback.title
+                            if merged.cover.isEmpty { merged.cover = launch.title.cover }
+                            resolvedTitle = merged
+                            lines = fallback.lines
+                            var targetLine = 0
+                            var targetEp = 0
+                            var targetSec = launch.startSeconds
+                            let wantEp = TextFormat.titleKey(launch.resumeEpisodeName)
+                            if !wantEp.isEmpty {
+                                outer: for (li, l) in fallback.lines.enumerated() {
+                                    for (ei, ep) in l.episodes.enumerated() {
+                                        if TextFormat.titleKey(ep.name) == wantEp {
+                                            targetLine = li; targetEp = ei
+                                            break outer
+                                        }
+                                    }
+                                }
+                            } else {
+                                targetSec = 0
+                            }
+                            lineIndex = targetLine; episodeIndex = targetEp
+                            playCurrent(seekTo: targetSec)
+                        }
+                    } else {
+                        await MainActor.run {
+                            loadingText = ""
+                            errorText = error.localizedDescription
+                        }
                     }
                 }
             }
@@ -700,6 +794,9 @@ struct PlayerScreen: View {
         guard let ep = currentEpisode else { return }
         liveHandle?.close()
         liveHandle = nil
+        frameGrabber?.release()
+        frameGrabber = FrameThumbnailGrabber(mediaURL: ep.url)
+        previewImage = nil
         errorText = ""
         loadingText = "正在缓冲视频…"
         durationSeconds = 0
@@ -774,8 +871,23 @@ struct PlayerScreen: View {
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         player.pause()
         player.replaceCurrentItem(with: nil)
+        frameGrabber?.release()
+        frameGrabber = nil
         liveHandle?.close()
         liveHandle = nil
+    }
+
+    private func requestPreviewFrame(at sec: Double) {
+        guard let grabber = frameGrabber else { return }
+        if let cached = grabber.getCached(sec) {
+            previewImage = cached
+            return
+        }
+        grabber.request(sec) { img in
+            if isScrubbing {
+                previewImage = img
+            }
+        }
     }
 
     // MARK: - Gestures
@@ -803,7 +915,9 @@ struct PlayerScreen: View {
         if dragMode == 1 {
             let span = min(durationSeconds, 180.0)
             let next = max(0, min(durationSeconds, dragStartSec + Double(dx / width) * span))
+            previewFromSlider = false
             scrubSeconds = next
+            requestPreviewFrame(at: next)
             let delta = Int((next - dragStartSec).rounded())
             gestureHint = "\(TextFormat.clock(next)) / \(TextFormat.clock(durationSeconds)) (\(delta >= 0 ? "+\(delta)s" : "\(delta)s"))"
         } else if dragMode == 2 {
@@ -819,8 +933,10 @@ struct PlayerScreen: View {
 
     private func handleDragEnded(_ val: DragGesture.Value) {
         if dragMode == 1 {
+            frameGrabber?.cancelPending()
             seekTo(scrubSeconds)
             isScrubbing = false
+            previewImage = nil
         }
         dragMode = 0
         if !gestureHint.isEmpty {

@@ -488,6 +488,12 @@ struct AndroidBottomNavBar: View {
         (2, "我的")
     ]
 
+    private var bottomPadding: CGFloat {
+        let inset = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+            .windows.first?.safeAreaInsets.bottom ?? 0
+        return inset > 0 ? 18 : 6
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items, id: \.tag) { item in
@@ -519,7 +525,7 @@ struct AndroidBottomNavBar: View {
         }
         .padding(.horizontal, 8)
         .padding(.top, 4)
-        .padding(.bottom, 8)
+        .padding(.bottom, bottomPadding)
         .background(navBgColor)
     }
 
@@ -650,5 +656,51 @@ struct AndroidSeekBar: View {
             )
         }
         .frame(height: 48)
+    }
+}
+
+// MARK: - 1:1 Android Floating Rounded Dialog Overlay (matches Android AlertDialog + 20dp white card)
+
+struct FloatingDialogModifier<DialogContent: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    @ViewBuilder let dialogContent: () -> DialogContent
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+
+            if isPresented {
+                ZStack {
+                    Color.black.opacity(0.45)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            dismissKeyboard()
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                isPresented = false
+                            }
+                        }
+
+                    dialogContent()
+                        .padding(20)
+                        .frame(maxWidth: 380)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .shadow(color: .black.opacity(0.22), radius: 20, x: 0, y: 8)
+                        .padding(.horizontal, 24)
+                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                }
+                .zIndex(999)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: isPresented)
+    }
+}
+
+extension View {
+    func floatingDialog<DialogContent: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> DialogContent
+    ) -> some View {
+        modifier(FloatingDialogModifier(isPresented: isPresented, dialogContent: content))
     }
 }

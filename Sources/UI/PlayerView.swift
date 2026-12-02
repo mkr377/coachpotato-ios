@@ -40,6 +40,7 @@ struct AVPlayerSurfaceView: UIViewRepresentable {
 
 struct PlayerScreen: View {
     let launch: PlayerLaunch
+    var onClose: (() -> Void)? = nil
     var onChangeSource: ((String) -> Void)? = nil
 
     @EnvironmentObject var library: LibraryStore
@@ -57,6 +58,7 @@ struct PlayerScreen: View {
     @State private var isPlaying = false
     @State private var currentSeconds: Double = 0
     @State private var durationSeconds: Double = 0
+    @State private var pendingResumeSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var scrubSeconds: Double = 0
     @State private var playbackRate: Float = 1.0
@@ -222,7 +224,7 @@ struct PlayerScreen: View {
 
                                 Button {
                                     let workName = effectiveTitle.name.components(separatedBy: " · ").first ?? effectiveTitle.name
-                                    dismiss()
+                                    closePlayer()
                                     onChangeSource?(workName)
                                 } label: {
                                     Text("换源")
@@ -323,13 +325,62 @@ struct PlayerScreen: View {
                         }
                 )
 
-            // Top-left Close X (exact Android PlayerButton("退出播放") with 0x99000000 corner pill)
+            // Center status / gesture feedback box (exact Android videoStatus / gestureHint)
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    if !gestureHint.isEmpty {
+                        Text(gestureHint)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Color.black.opacity(0.80))
+                            .clipShape(RoundedRectangle(cornerRadius: 18))
+                            .allowsHitTesting(false)
+                    } else if !errorText.isEmpty {
+                        VStack(spacing: 8) {
+                            Text(errorText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                            Button("重试") { playCurrent(seekTo: currentSeconds) }
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(brandBlue)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(Color.black.opacity(0.73))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 24)
+                    } else if !loadingText.isEmpty {
+                        Text(loadingText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Color.black.opacity(0.73))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .allowsHitTesting(false)
+                    }
+                    Spacer()
+                }
+                Spacer()
+            }
+
+            // Top-left Close X & Top-right Speed Pill placed ABOVE overlays so X is always clickable
             HStack {
                 Button {
                     if isFullscreen {
                         toggleFullscreen(false)
                     } else {
-                        dismiss()
+                        closePlayer()
                     }
                 } label: {
                     ZStack {
@@ -337,15 +388,15 @@ struct PlayerScreen: View {
                             .fill(Color.black.opacity(0.60))
                             .frame(width: 34, height: 34)
                         AndroidIcons.playerGlyph(.close, color: .white, scale: 0.8)
+                            .allowsHitTesting(false)
                     }
-                    .frame(width: 48, height: 48)
+                    .frame(width: 52, height: 52)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 Spacer()
 
-                // Top-right Speed Pill (0.75x / 1x / 1.25x / 1.5x / 2x) -> Android-style dropdown
                 Button {
                     if activeDropdown != nil { activeDropdown = nil; return }
                     let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
@@ -377,54 +428,7 @@ struct PlayerScreen: View {
                 .padding(.trailing, 12)
             }
             .padding(.top, isFullscreen ? 12 : 0)
-
-            // Center status / gesture feedback box (exact Android videoStatus / gestureHint)
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    if !gestureHint.isEmpty {
-                        Text(gestureHint)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Color.black.opacity(0.80))
-                            .clipShape(RoundedRectangle(cornerRadius: 18))
-                    } else if !errorText.isEmpty {
-                        VStack(spacing: 8) {
-                            Text(errorText)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(3)
-                            Button("重试") { playCurrent(seekTo: currentSeconds) }
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(brandBlue)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(Color.black.opacity(0.73))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 24)
-                    } else if !loadingText.isEmpty {
-                        Text(loadingText)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .background(Color.black.opacity(0.73))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    Spacer()
-                }
-                Spacer()
-            }
-            .allowsHitTesting(!errorText.isEmpty)
+            .zIndex(100)
 
             // 1:1 Android seekPreviewCard (156x88 frame + time, bottom-aligned, follows slider or centers on gesture)
             if isScrubbing && durationSeconds > 0 {
@@ -498,8 +502,8 @@ struct PlayerScreen: View {
                 .frame(width: 44, alignment: .leading)
 
             AndroidSeekBar(
-                current: isScrubbing ? scrubSeconds : currentSeconds,
-                total: max(1, durationSeconds),
+                current: isScrubbing ? scrubSeconds : (durationSeconds > 0 ? currentSeconds : 0),
+                total: durationSeconds,
                 enabled: durationSeconds > 0,
                 onScrubChanged: { val in
                     isScrubbing = true
@@ -538,6 +542,15 @@ struct PlayerScreen: View {
         .padding(.horizontal, 4)
         .frame(height: 48)
         .background(Color.black)
+    }
+
+    private func closePlayer() {
+        cleanup()
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func toggleFullscreen(_ enter: Bool) {
@@ -657,13 +670,17 @@ struct PlayerScreen: View {
         try? AVAudioSession.sharedInstance().setActive(true)
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { time in
-            let sec = time.seconds
-            if sec.isFinite && !isScrubbing {
-                currentSeconds = max(0, sec)
-            }
             if let item = player.currentItem {
                 let dur = item.duration.seconds
-                if dur.isFinite && dur > 0 { durationSeconds = dur }
+                if dur.isFinite && dur > 0 {
+                    durationSeconds = dur
+                    if item.status == .readyToPlay && pendingResumeSeconds > 1 {
+                        let target = min(pendingResumeSeconds, max(0, dur - 1))
+                        pendingResumeSeconds = 0
+                        currentSeconds = target
+                        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                }
                 if item.status == .readyToPlay && player.timeControlStatus == .playing {
                     loadingText = ""
                 } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
@@ -673,8 +690,12 @@ struct PlayerScreen: View {
                     errorText = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
                 }
             }
+            let sec = time.seconds
+            if sec.isFinite && !isScrubbing && durationSeconds > 0 && pendingResumeSeconds <= 0 {
+                currentSeconds = max(0, sec)
+            }
             isPlaying = player.timeControlStatus == .playing
-            if Int(currentSeconds) % 10 == 0 && isPlaying {
+            if durationSeconds > 0 && Int(currentSeconds) % 10 == 0 && isPlaying {
                 saveWatch()
             }
         }
@@ -800,7 +821,8 @@ struct PlayerScreen: View {
         errorText = ""
         loadingText = "正在缓冲视频…"
         durationSeconds = 0
-        currentSeconds = startSec
+        currentSeconds = 0
+        pendingResumeSeconds = startSec > 1 ? startSec : 0
 
         let playURL: URL
         if ep.url.hasPrefix("/") {
@@ -818,13 +840,9 @@ struct PlayerScreen: View {
 
         let item = AVPlayerItem(url: playURL)
         player.replaceCurrentItem(with: item)
-        if startSec > 1 {
-            player.seek(to: CMTime(seconds: startSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        }
         player.play()
         player.rate = playbackRate
         isPlaying = true
-        saveWatch()
     }
 
     private func togglePlay() {

@@ -756,6 +756,8 @@ struct CatalogDetailScreen: View {
     @State private var countries: String = ""
     @State private var actors: String = ""
     @State private var loadingMeta = false
+    @State private var activePlayer: PlayerLaunch?
+    @State private var fallbackAggregateQuery: String?
 
     private var displayIntro: String { !intro.isEmpty ? intro : item.summary }
     private var displayCountries: String { !countries.isEmpty ? countries : item.countries }
@@ -800,8 +802,28 @@ struct CatalogDetailScreen: View {
                     Spacer(minLength: 0)
                 }
 
-                // Primary blue capsule CTA: 开始播放 (height 52, radius 24, 14pt white)
-                NavigationLink(value: AppRoute.aggregateSearch(item.name)) {
+                // Primary blue capsule CTA: 开始播放 (resumes history directly if available, else opens source search)
+                Button {
+                    let wk = TextFormat.titleKey(item.name)
+                    if let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }),
+                       let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName) {
+                        var target = rec.title
+                        if target.cover.isEmpty { target.cover = item.cover }
+                        activePlayer = PlayerLaunch(
+                            title: target,
+                            source: src,
+                            initialLines: [],
+                            initialLineIndex: 0,
+                            initialEpisodeIndex: 0,
+                            startSeconds: rec.seconds,
+                            isOffline: false,
+                            resumeEpisodeName: rec.episodeName,
+                            resumeLineName: rec.lineName
+                        )
+                    } else {
+                        fallbackAggregateQuery = item.name
+                    }
+                } label: {
                     Text("开始播放")
                         .font(.system(size: 14))
                         .foregroundStyle(.white)
@@ -843,6 +865,24 @@ struct CatalogDetailScreen: View {
         }
         .background(Color.white)
         .navigationBarHidden(true)
+        .fullScreenCover(item: $activePlayer) { launch in
+            PlayerScreen(
+                launch: launch,
+                onClose: { activePlayer = nil },
+                onChangeSource: { workName in
+                    activePlayer = nil
+                    fallbackAggregateQuery = workName
+                }
+            )
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { fallbackAggregateQuery != nil },
+            set: { if !$0 { fallbackAggregateQuery = nil } }
+        )) {
+            if let q = fallbackAggregateQuery {
+                AggregateSearchScreen(initialQuery: q)
+            }
+        }
         .task {
             let doubanId = item.key.hasPrefix("douban:") ? String(item.key.dropFirst(7)) : item.remoteId
             guard !doubanId.isEmpty, doubanId.allSatisfy(\.isNumber) else { return }
@@ -1248,7 +1288,7 @@ struct AggregateSearchScreen: View {
         .background(Color.white)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
-            PlayerScreen(launch: launch)
+            PlayerScreen(launch: launch, onClose: { activePlayer = nil })
         }
         .alert("修改搜索词", isPresented: $showEditAlert) {
             TextField("搜索片名", text: $editDraft)
@@ -1491,7 +1531,8 @@ struct FavoritesTabView: View {
                 WebDavSettingsSheet { showDavSheet = false }
             }
             .fullScreenCover(item: $activePlayer) { launch in
-                PlayerScreen(launch: launch) { workName in
+                PlayerScreen(launch: launch, onClose: { activePlayer = nil }) { workName in
+                    activePlayer = nil
                     path.append(AppRoute.aggregateSearch(workName))
                 }
             }
@@ -1791,7 +1832,7 @@ struct DownloadsManageView: View {
         .background(Color.white)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
-            PlayerScreen(launch: launch)
+            PlayerScreen(launch: launch, onClose: { activePlayer = nil })
         }
     }
 
@@ -1917,7 +1958,8 @@ struct HistoryListView: View {
         .background(Color.white)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
-            PlayerScreen(launch: launch) { workName in
+            PlayerScreen(launch: launch, onClose: { activePlayer = nil }) { workName in
+                activePlayer = nil
                 fallbackQuery = workName
             }
         }

@@ -31,6 +31,17 @@ final class FrameThumbnailGrabber {
     private var latestCallback: ((UIImage) -> Void)?
     private var workerRunning = false
     private let tempDir: URL
+    private lazy var fallbackGenerator: AVAssetImageGenerator? = {
+        let assetURL: URL? = mediaURL.hasPrefix("/") ? URL(fileURLWithPath: mediaURL) : URL(string: mediaURL)
+        guard let u = assetURL else { return nil }
+        let asset = AVURLAsset(url: u)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 320, height: 180)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 3, preferredTimescale: 600)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 3, preferredTimescale: 600)
+        return gen
+    }()
 
     init(mediaURL: String) {
         self.mediaURL = mediaURL
@@ -240,20 +251,7 @@ final class FrameThumbnailGrabber {
         if let seg = findSegment(seconds), let img = await grabViaSegment(seg) {
             return img
         }
-        // Fallback for local file or direct MP4
-        let assetURL: URL?
-        if mediaURL.hasPrefix("/") {
-            assetURL = URL(fileURLWithPath: mediaURL)
-        } else {
-            assetURL = URL(string: mediaURL)
-        }
-        guard let u = assetURL else { return nil }
-        let asset = AVURLAsset(url: u)
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 320, height: 180)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        guard let gen = fallbackGenerator else { return nil }
         let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         if let cg = try? gen.copyCGImage(at: time, actualTime: nil) {
             return UIImage(cgImage: cg)
@@ -262,7 +260,7 @@ final class FrameThumbnailGrabber {
     }
 
     private func grabViaSegment(_ seg: Segment) async -> UIImage? {
-        guard let (fetched, _) = await httpGet(url: seg.url, maxBytes: 327680),
+        guard let (fetched, _) = await httpGet(url: seg.url, maxBytes: 393216),
               fetched.count >= 1024 else { return nil }
         var raw = fetched
         if let kURL = seg.keyURL {
@@ -273,14 +271,23 @@ final class FrameThumbnailGrabber {
             guard let decrypted = Self.decryptCBCNoPadding(data: raw.prefix(aligned), key: key, iv: iv) else { return nil }
             raw = decrypted
         }
-        let tmp = tempDir.appendingPathComponent("thumb-\(UUID().uuidString.prefix(8)).ts")
-        defer { try? FileManager.default.removeItem(at: tmp) }
+        // AVURLAsset on iOS requires an .m3u8 wrapper to decode a local MPEG-TS (.ts) segment
+        let boxDir = tempDir.appendingPathComponent("box-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: boxDir) }
         do {
-            try raw.write(to: tmp, options: .atomic)
-            let asset = AVURLAsset(url: tmp)
+            try FileManager.default.createDirectory(at: boxDir, withIntermediateDirectories: true)
+            let tsFile = boxDir.appendingPathComponent("seg.ts")
+            let m3u8File = boxDir.appendingPathComponent("index.m3u8")
+            try raw.write(to: tsFile, options: .atomic)
+            let playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n"
+            try Data(playlist.utf8).write(to: m3u8File, options: .atomic)
+
+            let asset = AVURLAsset(url: m3u8File)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width: 320, height: 180)
+            gen.requestedTimeToleranceBefore = .positiveInfinity
+            gen.requestedTimeToleranceAfter = .positiveInfinity
             if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
                 return UIImage(cgImage: cg)
             }

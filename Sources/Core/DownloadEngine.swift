@@ -8,10 +8,10 @@ final class DownloadEngine: ObservableObject {
     @Published private(set) var tasks: [DownloadTaskItem] = []
 
     private let maxConcurrentTasks = 2
-    private let hlsTaskConcurrency = 8
-    private let livePrefetchAhead = 16
+    private let hlsTaskConcurrency = 4
+    private let livePrefetchAhead = 12
     private let liveMaxCache = 24
-    private let liveConcurrency = 6
+    private let liveConcurrency = 4
 
     private let ua = "Coachpotato/0.5.6 (Android)"
     private let session: URLSession
@@ -31,10 +31,10 @@ final class DownloadEngine: ObservableObject {
     private var proxyPort: UInt16 = 0
 
     private init() {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 60
-        cfg.httpMaximumConnectionsPerHost = 16
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 25
+        cfg.httpMaximumConnectionsPerHost = 12
         self.session = URLSession(configuration: cfg, delegate: PermissiveMediaTLSDelegate.shared, delegateQueue: nil)
 
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -246,7 +246,7 @@ final class DownloadEngine: ObservableObject {
             tasks[idx].error = ""
             let item = tasks[idx]
             saveStateLocked()
-            let job = Task<Void, Never> { [weak self] in
+            let job = Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
                 await self.runTask(item)
             }
@@ -586,7 +586,7 @@ final class DownloadEngine: ObservableObject {
                 return try await existing.value
             }
             let seg = plan.segments[idx]
-            let task = Task<Data, Error> { [weak self] in
+            let task = Task.detached(priority: .utility) { [weak self] () throws -> Data in
                 defer {
                     self?.l.lock()
                     self?.inFlight.removeValue(forKey: idx)
@@ -630,6 +630,17 @@ final class DownloadEngine: ObservableObject {
         let segDir = URL(fileURLWithPath: item.filePath + ".segs", isDirectory: true)
         try? FileManager.default.createDirectory(at: segDir, withIntermediateDirectories: true)
         let hs = HlsDownloadSession(engine: self, taskId: item.id, segDir: segDir, plan: plan)
+        lock.lock()
+        let matchingLive = liveSessions.values.first { $0.matchesURL(url) }
+        lock.unlock()
+        if let liveCached = matchingLive?.exportCachedSegments() {
+            for (idx, segData) in liveCached where idx >= 0 && idx < plan.segments.count {
+                let target = hs.segURL(idx)
+                if !FileManager.default.fileExists(atPath: target.path) {
+                    try? segData.write(to: target, options: .atomic)
+                }
+            }
+        }
         let (exDone, exBytes) = hs.scanExisting()
         lock.lock(); hlsSessions[item.id] = hs; lock.unlock()
 
@@ -666,7 +677,8 @@ final class DownloadEngine: ObservableObject {
                         let d = hs.doneCount
                         let b = hs.totalBytes
                         let saveNow = cursorBox.shouldSave(done: d)
-                        self?.updateTask(item.id, save: saveNow, force: false) { t in
+                        let forceUI = d <= 5 || d == total
+                        self?.updateTask(item.id, save: saveNow, force: forceUI) { t in
                             t.doneUnits = d; t.totalUnits = total; t.bytes = b
                             t.progress = min(99.5, Double(d) * 100.0 / Double(total))
                             t.bytesPerSecond = hs.speed.rate()
@@ -724,10 +736,18 @@ final class DownloadEngine: ObservableObject {
             self.engine = engine; self.sid = sid; self.sourceURL = sourceURL
         }
 
+        func matchesURL(_ u: URL) -> Bool { sourceURL == u }
+
+        func exportCachedSegments() -> [Int: Data] {
+            l.lock(); defer { l.unlock() }
+            return cache
+        }
+
         func startResolve() {
             guard let eng = engine else { return }
-            let task = Task<HlsPlan, Error> { [weak self] in
-                let plan = try await eng.resolveHls(url: self?.sourceURL ?? eng.outputDir)
+            let src = sourceURL
+            let task = Task.detached(priority: .utility) { [weak self] () throws -> HlsPlan in
+                let plan = try await eng.resolveHls(url: src)
                 self?.triggerPrefetch(from: 0, plan: plan)
                 return plan
             }
@@ -798,7 +818,7 @@ final class DownloadEngine: ObservableObject {
             }
             l.unlock()
             for (idx, seg) in toStart {
-                Task { [weak self] in _ = try? await self?.fetchOrJoin(idx: idx, seg: seg) }
+                Task.detached(priority: .utility) { [weak self] in _ = try? await self?.fetchOrJoin(idx: idx, seg: seg) }
             }
         }
 
@@ -808,7 +828,7 @@ final class DownloadEngine: ObservableObject {
             if closed { l.unlock(); throw CancellationError() }
             if let hit = cache[idx] { l.unlock(); return hit }
             if let existing = inFlight[idx] { l.unlock(); return try await existing.value }
-            let task = Task<Data, Error> { [weak self] in
+            let task = Task.detached(priority: .utility) { [weak self] () throws -> Data in
                 defer {
                     self?.l.lock()
                     self?.inFlight.removeValue(forKey: idx)

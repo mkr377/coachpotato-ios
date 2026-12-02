@@ -613,7 +613,7 @@ struct AndroidSeekBar: View {
     var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width - 14)
-            let ratio = total > 0 ? CGFloat(min(1, max(0, current / total))) : 0
+            let ratio = (enabled && total > 0) ? CGFloat(min(1, max(0, current / total))) : 0
             let thumbSize: CGFloat = dragging ? 16 : 12
             let centerX = 7 + ratio * w
 

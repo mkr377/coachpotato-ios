@@ -58,15 +58,17 @@ struct AnchorDropdownOverlay: View {
         ZStack(alignment: .topLeading) {
             Color.black.opacity(0.001)
                 .ignoresSafeArea()
-                .onTapGesture { dismissAnimated() }
+                .onTapGesture { onDismiss() }
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     ForEach(state.items) { item in
                         let isSelected = item.id == state.selectedId
                         Button {
-                            dismissAnimated()
-                            state.onSelect(item.id)
+                            let pickedId = item.id
+                            let callback = state.onSelect
+                            onDismiss()
+                            callback(pickedId)
                         } label: {
                             HStack {
                                 Text(item.label)
@@ -97,18 +99,9 @@ struct AnchorDropdownOverlay: View {
             .offset(x: clampedX, y: rawTop)
         }
         .onAppear {
-            withAnimation(.easeOut(duration: 0.18)) {
+            withAnimation(.easeOut(duration: 0.16)) {
                 revealed = true
             }
-        }
-    }
-
-    private func dismissAnimated() {
-        withAnimation(.easeIn(duration: 0.12)) {
-            revealed = false
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            onDismiss()
         }
     }
 }

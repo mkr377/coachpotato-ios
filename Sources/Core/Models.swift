@@ -205,7 +205,7 @@ final class LibraryStore: ObservableObject {
         UserDefaults.standard.set(count, forKey: "search_stop_count")
     }
 
-    private static func bundledSources() -> [VideoSource] {
+    static func bundledSources() -> [VideoSource] {
         var list: [VideoSource] = [VideoSource.ikanbotPreset]
         struct RawSource: Decodable { let name: String; let api: String }
         if let url = Bundle.main.url(forResource: "sources", withExtension: "json"),
@@ -224,6 +224,28 @@ final class LibraryStore: ObservableObject {
             sources[idx].enabled.toggle()
             saveSources()
         }
+    }
+
+    func removeSource(_ source: VideoSource) {
+        sources.removeAll { $0.api == source.api }
+        saveSources()
+    }
+
+    func installSource(_ source: VideoSource) {
+        guard !sources.contains(where: { $0.api == source.api }) else { return }
+        sources.append(source)
+        saveSources()
+    }
+
+    func installSources(_ list: [VideoSource]) -> Int {
+        var existing = Set(sources.map(\.api))
+        var added = 0
+        for s in list where !s.api.isEmpty && existing.insert(s.api).inserted {
+            sources.append(s)
+            added += 1
+        }
+        if added > 0 { saveSources() }
+        return added
     }
 
     func isFavorite(_ title: MediaTitle) -> Bool {

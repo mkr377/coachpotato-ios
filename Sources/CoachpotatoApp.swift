@@ -9,6 +9,7 @@ enum AppRoute: Hashable {
     case history
     case downloads
     case sources
+    case ruleRepository
 }
 
 @main
@@ -62,6 +63,8 @@ extension View {
                 DownloadsManageView()
             case .sources:
                 SourcesManageView()
+            case .ruleRepository:
+                RuleRepositoryView()
             }
         }
     }

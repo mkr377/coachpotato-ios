@@ -61,6 +61,8 @@ struct PlayerScreen: View {
     @State private var showControls = true
     @State private var showBatchSheet = false
     @State private var selectedBatch = Set<Int>()
+    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var activeDropdown: AnchorDropdownState?
 
     // Gesture feedback
     @State private var gestureHint = ""
@@ -84,120 +86,151 @@ struct PlayerScreen: View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width > geo.size.height
-            VStack(spacing: 0) {
-                videoBox(width: geo.size.width, height: isFullscreen ? geo.size.height : (wide ? geo.size.height * 0.62 : geo.size.width * 9 / 16))
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0) {
+                    videoBox(width: geo.size.width, height: isFullscreen ? geo.size.height : (wide ? geo.size.height * 0.62 : geo.size.width * 9 / 16))
 
-                if !isFullscreen {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            // Row 1: Title + Favorite bookmark (matches Android)
-                            HStack(alignment: .center) {
-                                Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
-                                    .font(.system(size: 20, weight: .bold))
-                                    .lineLimit(2)
-                                Spacer()
-                                Button {
-                                    library.toggleFavorite(launch.title)
-                                } label: {
-                                    Image(systemName: library.isFavorite(launch.title) ? "bookmark.fill" : "bookmark")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(brandBlue)
-                                        .frame(width: 44, height: 44)
-                                }
-                            }
-                            .padding(.top, 8)
-
-                            // Row 2: Source/Line picker + 下载 + 换源 (matches Android)
-                            HStack(spacing: 4) {
-                                if lines.count > 1 {
-                                    Menu {
-                                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, l in
-                                            Button {
-                                                lineIndex = idx
-                                                episodeIndex = min(episodeIndex, max(0, l.episodes.count - 1))
-                                                playCurrent(seekTo: currentSeconds)
-                                            } label: {
-                                                Text(idx == lineIndex ? "✓ \(l.name)" : l.name)
-                                            }
-                                        }
+                    if !isFullscreen {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                // Row 1: Title + Favorite bookmark (matches Android)
+                                HStack(alignment: .center) {
+                                    Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
+                                        .font(.system(size: 20, weight: .bold))
+                                        .lineLimit(2)
+                                    Spacer()
+                                    Button {
+                                        library.toggleFavorite(launch.title)
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Text("\(launch.title.sourceName.isEmpty ? "本地" : launch.title.sourceName) · \(currentLine?.name ?? "")")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                            Image(systemName: "chevron.down")
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .frame(height: 44)
-                                    }
-                                } else {
-                                    Text(launch.title.sourceName.isEmpty ? "本地离线" : launch.title.sourceName)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .frame(height: 44)
-                                }
-
-                                if !launch.isOffline, let ep = currentEpisode {
-                                    Menu {
-                                        Button("下载本集（\(ep.name)）") {
-                                            downloader.enqueue(titleName: launch.title.name, episodeName: ep.name, url: ep.url, cover: launch.title.cover)
-                                        }
-                                        if let l = currentLine, l.episodes.count > 1 {
-                                            Button("批量下载多集（共 \(l.episodes.count) 集）") {
-                                                selectedBatch = Set(0..<min(5, l.episodes.count))
-                                                showBatchSheet = true
-                                            }
-                                        }
-                                    } label: {
-                                        Text(downloadButtonLabel(ep))
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.primary)
-                                            .frame(width: 48, height: 44)
+                                        Image(systemName: library.isFavorite(launch.title) ? "bookmark.fill" : "bookmark")
+                                            .font(.system(size: 20))
+                                            .foregroundStyle(brandBlue)
+                                            .frame(width: 44, height: 44)
                                     }
                                 }
+                                .padding(.top, 8)
 
-                                Button("换源") { dismiss() }
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 48, height: 44)
-                            }
-
-                            // Row 3: 选集 + Grid (matches Android)
-                            if let l = currentLine, !l.episodes.isEmpty {
-                                Text("选集")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .padding(.top, 8)
-                                    .padding(.bottom, 10)
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 8)], spacing: 8) {
-                                    ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
+                                // Row 2: Source/Line picker + 下载 + 换源 (matches Android)
+                                HStack(spacing: 4) {
+                                    if lines.count > 1 {
                                         Button {
-                                            episodeIndex = idx
-                                            playCurrent(seekTo: 0)
+                                            if activeDropdown != nil { activeDropdown = nil; return }
+                                            activeDropdown = AnchorDropdownState(
+                                                items: lines.enumerated().map { AnchorDropdownItem(id: "\($0.offset)", label: $0.element.name) },
+                                                selectedId: "\(lineIndex)",
+                                                anchorFrame: anchorFrames["player-line"] ?? .zero,
+                                                minWidth: 160,
+                                                maxHeight: 280,
+                                                alignTrailing: false
+                                            ) { picked in
+                                                if let idx = Int(picked), idx < lines.count {
+                                                    lineIndex = idx
+                                                    episodeIndex = min(episodeIndex, max(0, lines[idx].episodes.count - 1))
+                                                    playCurrent(seekTo: currentSeconds)
+                                                }
+                                            }
                                         } label: {
-                                            Text(ep.name)
-                                                .font(.system(size: 13))
-                                                .lineLimit(1)
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 10)
-                                                .padding(.horizontal, 6)
-                                                .background(idx == episodeIndex ? brandBlue : Color(red: 0.95, green: 0.96, blue: 0.97))
-                                                .foregroundStyle(idx == episodeIndex ? .white : .primary)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            HStack(spacing: 4) {
+                                                Text("\(launch.title.sourceName.isEmpty ? "本地" : launch.title.sourceName) · \(currentLine?.name ?? "")")
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                Image(systemName: "chevron.down")
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .frame(height: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .trackDropdownAnchor("player-line", in: .named("player-root"))
+                                    } else {
+                                        Text(launch.title.sourceName.isEmpty ? "本地离线" : launch.title.sourceName)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .frame(height: 44)
+                                    }
+
+                                    if !launch.isOffline, let ep = currentEpisode {
+                                        Button {
+                                            if activeDropdown != nil { activeDropdown = nil; return }
+                                            var opts: [AnchorDropdownItem] = [AnchorDropdownItem(id: "cur", label: "下载本集（\(ep.name)）")]
+                                            if let l = currentLine, l.episodes.count > 1 {
+                                                opts.append(AnchorDropdownItem(id: "batch", label: "批量下载多集（共 \(l.episodes.count) 集）"))
+                                            }
+                                            activeDropdown = AnchorDropdownState(
+                                                items: opts,
+                                                selectedId: "",
+                                                anchorFrame: anchorFrames["player-dl"] ?? .zero,
+                                                minWidth: 186,
+                                                maxHeight: 200,
+                                                alignTrailing: true
+                                            ) { picked in
+                                                if picked == "cur" {
+                                                    downloader.enqueue(titleName: launch.title.name, episodeName: ep.name, url: ep.url, cover: launch.title.cover)
+                                                } else if picked == "batch", let l = currentLine {
+                                                    selectedBatch = Set(0..<min(5, l.episodes.count))
+                                                    showBatchSheet = true
+                                                }
+                                            }
+                                        } label: {
+                                            Text(downloadButtonLabel(ep))
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.primary)
+                                                .frame(width: 48, height: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .trackDropdownAnchor("player-dl", in: .named("player-root"))
+                                    }
+
+                                    Button("换源") { dismiss() }
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 48, height: 44)
+                                }
+
+                                // Row 3: 选集 + Grid (matches Android)
+                                if let l = currentLine, !l.episodes.isEmpty {
+                                    Text("选集")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .padding(.top, 8)
+                                        .padding(.bottom, 10)
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 8)], spacing: 8) {
+                                        ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
+                                            Button {
+                                                episodeIndex = idx
+                                                playCurrent(seekTo: 0)
+                                            } label: {
+                                                Text(ep.name)
+                                                    .font(.system(size: 13))
+                                                    .lineLimit(1)
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 10)
+                                                    .padding(.horizontal, 6)
+                                                    .background(idx == episodeIndex ? brandBlue : Color(red: 0.95, green: 0.96, blue: 0.97))
+                                                    .foregroundStyle(idx == episodeIndex ? .white : .primary)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            }
                                         }
                                     }
                                 }
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 20)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 20)
+                    }
+                }
+
+                if let dd = activeDropdown {
+                    AnchorDropdownOverlay(state: dd, containerSize: geo.size) {
+                        activeDropdown = nil
                     }
                 }
             }
+            .coordinateSpace(name: "player-root")
+            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
             .background(isFullscreen ? Color.black : Color(.systemBackground))
             .ignoresSafeArea(edges: isFullscreen ? .all : [])
         }
@@ -281,13 +314,20 @@ struct PlayerScreen: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Spacer()
-                        Menu {
-                            ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { r in
-                                Button {
+                        Button {
+                            if activeDropdown != nil { activeDropdown = nil; return }
+                            let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+                            activeDropdown = AnchorDropdownState(
+                                items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
+                                selectedId: String(format: "%.3g", playbackRate),
+                                anchorFrame: anchorFrames["player-speed"] ?? .zero,
+                                minWidth: 88,
+                                maxHeight: 240,
+                                alignTrailing: true
+                            ) { picked in
+                                if let r = Float(picked) {
                                     playbackRate = r
                                     if isPlaying { player.rate = r }
-                                } label: {
-                                    Text(String(format: "%.3gx", r) + (abs(playbackRate - r) < 0.01 ? " ✓" : ""))
                                 }
                             }
                         } label: {
@@ -298,6 +338,8 @@ struct PlayerScreen: View {
                                 .background(Color.black.opacity(0.45))
                                 .clipShape(Capsule())
                         }
+                        .buttonStyle(.plain)
+                        .trackDropdownAnchor("player-speed", in: .named("player-root"))
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, isFullscreen ? 24 : 8)

@@ -509,9 +509,21 @@ final class CatalogService {
 
     // MARK: - WebDAV Sync (Compatible with Desktop & Android coachpotato-sync-v1/)
 
-    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private final class DavSessionDelegate: NSObject, URLSessionTaskDelegate {
+        let user: String
+        let pass: String
+        init(user: String, pass: String) { self.user = user; self.pass = pass }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
             completionHandler(nil)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodHTTPBasic && challenge.previousFailureCount == 0 {
+                completionHandler(.useCredential, URLCredential(user: user, password: pass, persistence: .none))
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
         }
     }
 
@@ -556,43 +568,61 @@ final class CatalogService {
         let user = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
         let pass = config.password.trimmingCharacters(in: .whitespacesAndNewlines)
         let auth = "Basic " + Data("\(user):\(pass)".utf8).base64EncodedString()
-        let davSession = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        let davSession = URLSession(configuration: .ephemeral, delegate: DavSessionDelegate(user: user, pass: pass), delegateQueue: nil)
         defer { davSession.finishTasksAndInvalidate() }
 
         func send(_ method: String, _ url: URL, body: Data? = nil, contentType: String? = nil, extra: [String: String] = [:]) async throws -> (Int, Data) {
-            var req = URLRequest(url: url)
-            req.httpMethod = method
-            req.timeoutInterval = 12
-            req.setValue(auth, forHTTPHeaderField: "Authorization")
-            req.setValue(ua, forHTTPHeaderField: "User-Agent")
-            if let ct = contentType { req.setValue(ct, forHTTPHeaderField: "Content-Type") }
-            for (k, v) in extra { req.setValue(v, forHTTPHeaderField: k) }
-            req.httpBody = body
-            let (data, resp) = try await davSession.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            return (code, data)
+            var currentURL = url
+            for _ in 0..<4 {
+                var req = URLRequest(url: currentURL)
+                req.httpMethod = method
+                req.timeoutInterval = 15
+                req.setValue(auth, forHTTPHeaderField: "Authorization")
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
+                if let ct = contentType { req.setValue(ct, forHTTPHeaderField: "Content-Type") }
+                for (k, v) in extra { req.setValue(v, forHTTPHeaderField: k) }
+                req.httpBody = body
+                let (data, resp) = try await davSession.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { return (0, data) }
+                let code = http.statusCode
+                if [301, 302, 307, 308].contains(code),
+                   let loc = http.value(forHTTPHeaderField: "Location"),
+                   let nextURL = URL(string: loc, relativeTo: currentURL)?.absoluteURL,
+                   nextURL.host == currentURL.host {
+                    currentURL = nextURL
+                    continue
+                }
+                return (code, data)
+            }
+            return (310, Data())
         }
 
         func fail(_ stage: String, _ code: Int) -> NSError {
             let msg: String
             if code == 401 || code == 403 {
-                msg = "WebDAV \(stage)鉴权失败（HTTP \(code)），请检查用户名和应用专用密码（坚果云需用应用密码）"
+                msg = "WebDAV \(stage)鉴权失败(HTTP \(code))，请检查用户名和应用专用密码"
+            } else if code == 409 {
+                msg = "WebDAV \(stage)目录不存在(HTTP 409)，请检查上级目录"
             } else if (300...399).contains(code) {
-                msg = "WebDAV \(stage)返回重定向（HTTP \(code)），请填写最终目录地址"
+                msg = "WebDAV \(stage)重定向(HTTP \(code))，请填写完整 HTTPS 目录地址"
             } else {
-                msg = "WebDAV \(stage)失败（HTTP \(code)）"
+                msg = "WebDAV \(stage)失败(HTTP \(code))"
             }
             return NSError(domain: "Coachpotato", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
-        let propBody = Data("<propfind xmlns=\"DAV:\"><prop><resourcetype/></prop></propfind>".utf8)
-        var (listCode, listData) = try await send("PROPFIND", rootURL, body: propBody, contentType: "application/xml", extra: ["Depth": "1"])
-        if listCode == 404 {
-            let (mkCode, _) = try await send("MKCOL", rootURL)
-            if ![201, 405, 409].contains(mkCode) { throw fail("创建同步目录", mkCode) }
-            (listCode, listData) = try await send("PROPFIND", rootURL, body: propBody, contentType: "application/xml", extra: ["Depth": "1"])
+        let propBody = Data("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>".utf8)
+        var (listCode, listData) = try await send("PROPFIND", rootURL, body: propBody, contentType: "application/xml; charset=utf-8", extra: ["Depth": "1"])
+        if listCode == 404 || listCode == 409 {
+            var (mkCode, _) = try await send("MKCOL", rootURL)
+            if mkCode == 409, let baseDirURL = URL(string: normalizedBase) {
+                _ = try? await send("MKCOL", baseDirURL)
+                (mkCode, _) = try await send("MKCOL", rootURL)
+            }
+            if ![200, 201, 204, 405].contains(mkCode) { throw fail("创建同步目录", mkCode) }
+            (listCode, listData) = try await send("PROPFIND", rootURL, body: propBody, contentType: "application/xml; charset=utf-8", extra: ["Depth": "1"])
         }
-        guard listCode == 207 else { throw fail("读取同步目录", listCode) }
+        guard listCode == 207 || listCode == 200 else { throw fail("读取同步目录", listCode) }
 
         // Extract 32-hex .json filenames from PROPFIND XML
         let xml = String(data: listData, encoding: .utf8) ?? ""
@@ -640,7 +670,11 @@ final class CatalogService {
         let outDoc = DavDocument(version: 1, rows: allRows, device: deviceId, published: nowMs)
         let encoded = try JSONEncoder().encode(outDoc)
         let ownURL = URL(string: "\(deviceId).json", relativeTo: rootURL)!.absoluteURL
-        let (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+        var (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+        if putCode == 409 || putCode == 412 {
+            _ = try? await send("DELETE", ownURL)
+            (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+        }
         guard [200, 201, 204].contains(putCode) else { throw fail("写入", putCode) }
 
         // Rebuild visible favorites & history from merged rows (compatible with Desktop & Android)
@@ -666,5 +700,71 @@ final class CatalogService {
             }
 
         return (outFavs, outHist)
+    }
+
+    // MARK: - Source Rule Import (URL / JSON / Single CMS Endpoint)
+
+    func importSources(rawInput: String, customName: String = "") async throws -> (sources: [VideoSource], skipped: [String]) {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "Coachpotato", code: -30, userInfo: [NSLocalizedDescriptionKey: "输入为空"])
+        }
+        if !customName.isEmpty && (trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")) {
+            return ([VideoSource(name: customName, api: trimmed, enabled: true)], [])
+        }
+        let text: String
+        if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") {
+            guard let url = URL(string: trimmed) else { throw URLError(.badURL) }
+            let (fetched, _) = try await fetchText(url: url)
+            if fetched.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") || fetched.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") {
+                if let obj = try? JSONSerialization.jsonObject(with: Data(fetched.utf8)) as? [String: Any],
+                   obj["list"] != nil && obj["sites"] == nil {
+                    // Direct MacCMS API endpoint
+                    let name = customName.isEmpty ? (url.host ?? "自定义片源") : customName
+                    return ([VideoSource(name: name, api: trimmed, enabled: true)], [])
+                }
+                text = fetched
+            } else {
+                let name = customName.isEmpty ? (url.host ?? "自定义片源") : customName
+                return ([VideoSource(name: name, api: trimmed, enabled: true)], [])
+            }
+        } else {
+            text = trimmed
+        }
+        return parseSourcesJSON(text)
+    }
+
+    func parseSourcesJSON(_ raw: String) -> (sources: [VideoSource], skipped: [String]) {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else {
+            return ([], ["不是有效的 JSON 配置"])
+        }
+        var items: [[String: Any]] = []
+        if let arr = json as? [[String: Any]] {
+            items = arr
+        } else if let obj = json as? [String: Any] {
+            if let sites = obj["sites"] as? [[String: Any]] { items = sites }
+            else if obj["api"] != nil { items = [obj] }
+        }
+        var out: [VideoSource] = []
+        var skipped: [String] = []
+        var seen = Set<String>()
+        for o in items {
+            let name = TextFormat.plain((o["name"] as? String) ?? (o["key"] as? String))
+            let api = ((o["api"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let typeVal = (o["type"] as? Int) ?? 1
+            if typeVal != 1 && api != VideoSource.ikanbotApi {
+                if !name.isEmpty { skipped.append("\(name)：需要其他规则引擎 (type=\(typeVal))") }
+                continue
+            }
+            guard api.hasPrefix("https://") || api.hasPrefix("http://") else {
+                if !name.isEmpty { skipped.append("\(name)：接口地址无效") }
+                continue
+            }
+            if seen.insert(api).inserted {
+                out.append(VideoSource(name: name.isEmpty ? (URL(string: api)?.host ?? "未命名") : name, api: api, enabled: true))
+            }
+        }
+        return (out, skipped)
     }
 }

@@ -1,0 +1,175 @@
+[
+  {
+    "name": "360资源",
+    "api": "https://360zy.net/api.php/provide/vod",
+    "origin": "https://github.com/miru-project/repo/blob/main/repo/360zy.com.js",
+    "type": 1,
+    "preinstall": true,
+    "preferred": true
+  },
+  {
+    "name": "巨量",
+    "api": "https://api.juliang.live/api/provide/vod",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false
+  },
+  {
+    "name": "魔都",
+    "api": "https://caiji.moduapi.cc/api.php/provide/vod/",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false
+  },
+  {
+    "name": "魔都2",
+    "api": "https://caiji.moduapi.cc/api.php/provide/vod/from/modum3u8",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false
+  },
+  {
+    "name": "如意",
+    "api": "https://cj.rycjapi.com/api.php/provide/vod/",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false,
+    "tvbox054": true,
+    "preferred": true,
+    "verifiedOn": "2026-11-29",
+    "verifiedScope": "native sample start",
+    "referenceConfig": "https://raw.githubusercontent.com/maoystv/6/main/001.json"
+  },
+  {
+    "name": "HD(LY)",
+    "api": "https://360zy.com/api.php/provide/vod/at/json",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false
+  },
+  {
+    "name": "红牛(HN)",
+    "api": "https://www.hongniuzy2.com/api.php/provide/vod/at/json",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false
+  },
+  {
+    "name": "HD(IK)",
+    "api": "https://ikunzyapi.com/api.php/provide/vod/at/json",
+    "origin": "404小站3.7.4.7采集清单",
+    "type": 1,
+    "preinstall": false
+  },
+  {
+    "type": 1,
+    "name": "iKun资源（GitHub）",
+    "api": "https://ikunzyapi.com/api.php/provide/vod",
+    "origin": "https://github.com/hafrey1/LunaTV-config/blob/main/LunaTV-config.json",
+    "preinstall": false,
+    "verifiedAddition": true,
+    "preferred": true
+  },
+  {
+    "type": 1,
+    "name": "360 资源（GitHub）",
+    "api": "https://360zyzz.com/api.php/provide/vod",
+    "origin": "https://github.com/hafrey1/LunaTV-config/blob/main/LunaTV-config.json",
+    "preinstall": false,
+    "verifiedAddition": true,
+    "preferred": true
+  },
+  {
+    "type": 1,
+    "name": "魔都资源（GitHub）",
+    "api": "https://www.mdzyapi.com/api.php/provide/vod",
+    "origin": "https://github.com/hafrey1/LunaTV-config/blob/main/LunaTV-config.json",
+    "preinstall": false,
+    "verifiedAddition": true,
+    "preferred": true
+  },
+  {
+    "name": "360备用（TVBox）",
+    "api": "https://360zy.com/api.php/provide/vod",
+    "origin": "https://github.com/wuxierj/TVBox",
+    "type": 1,
+    "preinstall": false,
+    "tvbox054": true,
+    "preferred": true,
+    "verifiedOn": "2026-11-29",
+    "verifiedScope": "native sample start",
+    "referenceConfig": "https://raw.githubusercontent.com/maoystv/6/main/001.json"
+  },
+  {
+    "name": "魔都备用（TVBox）",
+    "api": "https://www.mdzyapi.com/api.php/provide/vod/at/json",
+    "origin": "https://github.com/wuxierj/TVBox",
+    "type": 1,
+    "preinstall": false,
+    "tvbox054": true,
+    "preferred": true,
+    "verifiedOn": "2026-11-29",
+    "verifiedScope": "native sample start",
+    "referenceConfig": "https://raw.githubusercontent.com/maoystv/6/main/001.json"
+  },
+  {
+    "name": "非凡资源（CLBug）",
+    "api": "https://api.ffzyapi.com/api.php/provide/vod/",
+    "origin": "https://raw.githubusercontent.com/bin1site1/bin1site1.github.io/refs/heads/main/OS.json",
+    "type": 1,
+    "preinstall": false,
+    "clbug057": true,
+    "verifiedFrom": "https://tvbox.clbug.com/user.php",
+    "verifiedDate": "2026-11-29"
+  },
+  {
+    "name": "非凡分线路（CLBug）",
+    "api": "https://api.ffzyapi.com/api.php/provide/vod/from/ffm3u8/at/json/",
+    "origin": "https://gh-proxy.org/https://raw.githubusercontent.com/tly824/TM-TY/main/8.10.json",
+    "type": 1,
+    "preinstall": false,
+    "clbug057": true,
+    "verifiedFrom": "https://tvbox.clbug.com/user.php",
+    "verifiedDate": "2026-11-29"
+  },
+  {
+    "name": "如意JSON备用（CLBug）",
+    "api": "https://cj.rycjapi.com/api.php/provide/vod/at/json/",
+    "origin": "https://raw.githubusercontent.com/supermeguo/BoxRes/main/Myuse/catcr.json",
+    "type": 1,
+    "preinstall": false,
+    "clbug057": true,
+    "verifiedFrom": "https://tvbox.clbug.com/user.php",
+    "verifiedDate": "2026-11-29"
+  },
+  {
+    "name": "非凡备用（CLBug）",
+    "api": "https://ffzy.tv/api.php/provide/vod/",
+    "origin": "https://qist.wyfc.qzz.io/jsm.json",
+    "type": 1,
+    "preinstall": false,
+    "clbug057": true,
+    "verifiedFrom": "https://tvbox.clbug.com/user.php",
+    "verifiedDate": "2026-11-29"
+  },
+  {
+    "name": "非凡备用2（CLBug）",
+    "api": "https://ffzy5.tv/api.php/provide/vod/from/ffm3u8/at/json",
+    "origin": "https://raw.githubusercontent.com/1771245847/TvBox/master/tvbox.json",
+    "type": 1,
+    "preinstall": false,
+    "clbug057": true,
+    "verifiedFrom": "https://tvbox.clbug.com/user.php",
+    "verifiedDate": "2026-11-29"
+  },
+  {
+    "name": "iKun备用（CLBug）",
+    "api": "https://ikunzyapi.com/api.php/provide/vod/from/ikm3u8/",
+    "origin": "https://dxawi.github.io/0/0.json",
+    "type": 1,
+    "preinstall": false,
+    "clbug057": true,
+    "verifiedFrom": "https://tvbox.clbug.com/user.php",
+    "verifiedDate": "2026-11-29"
+  }
+]

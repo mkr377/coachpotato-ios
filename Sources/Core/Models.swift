@@ -1,0 +1,278 @@
+import Foundation
+
+struct VideoSource: Identifiable, Codable, Hashable {
+    var id: String { api }
+    var name: String
+    var api: String
+    var enabled: Bool
+    var isIkanbot: Bool { api == VideoSource.ikanbotApi }
+
+    static let ikanbotApi = "https://www.ikanbot.com"
+    static let ikanbotPreset = VideoSource(name: "爱看·采集", api: ikanbotApi, enabled: true)
+}
+
+struct MediaEpisode: Identifiable, Codable, Hashable {
+    var id: String { "\(name)|\(url)" }
+    var name: String
+    var url: String
+}
+
+struct MediaLine: Identifiable, Codable, Hashable {
+    var id: String { name }
+    var name: String
+    var episodes: [MediaEpisode]
+}
+
+struct MediaTitle: Identifiable, Codable, Hashable {
+    var id: String { key }
+    var key: String
+    var name: String
+    var cover: String
+    var note: String
+    var summary: String
+    var sourceApi: String = ""
+    var sourceName: String = ""
+    var remoteId: String = ""
+}
+
+struct SourceSearchBucket: Identifiable {
+    var id: String { source.id }
+    let source: VideoSource
+    var status: String = "等待中"
+    var speedText: String = ""
+    var error: String = ""
+    var items: [MediaTitle] = []
+    var verified: Bool = false
+    var expanded: Bool = false
+}
+
+struct WatchRecord: Identifiable, Codable, Hashable {
+    var id: String { "\(title.key)|\(episodeName)" }
+    var title: MediaTitle
+    var episodeName: String
+    var lineName: String
+    var seconds: Double
+    var duration: Double
+    var updatedAt: Date
+}
+
+struct DownloadTaskItem: Identifiable, Codable, Hashable {
+    var id: String
+    var titleName: String
+    var episodeName: String
+    var url: String
+    var cover: String
+    var filePath: String
+    var status: String // queued, downloading, done, canceled, failed
+    var progress: Double
+    var doneUnits: Int
+    var totalUnits: Int
+    var bytes: Int64
+    var bytesPerSecond: Double
+    var error: String
+    var createdAt: Date
+}
+
+struct WebDavConfig: Codable, Equatable {
+    var url: String = ""
+    var username: String = ""
+    var password: String = ""
+    var enabled: Bool = false
+}
+
+enum TextFormat {
+    static func plain(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        var s = raw
+            .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func titleKey(_ raw: String?) -> String {
+        let s = plain(raw).precomposedStringWithCompatibilityMapping.lowercased()
+        let allowed = CharacterSet.alphanumerics
+        return String(s.unicodeScalars.filter { allowed.contains($0) })
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    static func speed(_ bps: Double) -> String {
+        guard bps.isFinite && bps >= 1 else { return "" }
+        if bps < 1024 { return "\(Int(bps)) B/s" }
+        if bps < 1024 * 1024 { return String(format: "%.0f KB/s", bps / 1024.0) }
+        return String(format: "%.1f MB/s", bps / (1024.0 * 1024.0))
+    }
+
+    static func bytes(_ count: Int64) -> String {
+        if count < 1024 { return "\(count) B" }
+        if count < 1024 * 1024 { return String(format: "%.1f KB", Double(count) / 1024.0) }
+        if count < 1024 * 1024 * 1024 { return String(format: "%.1f MB", Double(count) / (1024.0 * 1024.0)) }
+        return String(format: "%.2f GB", Double(count) / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    static func safeFileName(_ raw: String) -> String {
+        let bad = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let parts = raw.components(separatedBy: bad).joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = String(parts.prefix(96)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clipped.isEmpty ? "video" : clipped
+    }
+
+    static func searchVariants(_ raw: String) -> [String] {
+        let normalized = raw.replacingOccurrences(of: "\u{3000}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        guard !normalized.isEmpty else { return [] }
+        let compact = normalized.replacingOccurrences(of: " ", with: "")
+        var result: [String] = []
+        if compact != normalized {
+            result.append(compact)
+            result.append(normalized)
+        } else {
+            result.append(normalized)
+            var spaced = normalized.replacingOccurrences(
+                of: "([\\u4e00-\\u9fff])([0-9]+)$",
+                with: "$1 $2",
+                options: .regularExpression
+            )
+            spaced = spaced.replacingOccurrences(
+                of: "([\\u4e00-\\u9fff])(第[一二三四五六七八九十百0-9]+[季部辑])$",
+                with: "$1 $2",
+                options: .regularExpression
+            )
+            if spaced != normalized { result.append(spaced) }
+        }
+        return result
+    }
+}
+
+@MainActor
+final class LibraryStore: ObservableObject {
+    @Published var sources: [VideoSource] = []
+    @Published var favorites: [MediaTitle] = []
+    @Published var history: [WatchRecord] = []
+    @Published var searchHistory: [String] = []
+    @Published var davConfig: WebDavConfig = WebDavConfig()
+    @Published var davStatus: String = "未配置"
+
+    private let dir: URL
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        self.dir = docs.appendingPathComponent("CoachpotatoData", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        load()
+    }
+
+    private func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
+
+    func load() {
+        if let loaded: [VideoSource] = read("sources.json"), !loaded.isEmpty {
+            sources = loaded
+        } else {
+            sources = Self.bundledSources()
+            saveSources()
+        }
+        favorites = read("favorites.json") ?? []
+        history = read("history.json") ?? []
+        searchHistory = read("search_history.json") ?? []
+        davConfig = read("webdav.json") ?? WebDavConfig()
+        davStatus = davConfig.enabled ? "已开启" : "未开启"
+    }
+
+    private static func bundledSources() -> [VideoSource] {
+        var list: [VideoSource] = [VideoSource.ikanbotPreset]
+        struct RawSource: Decodable { let name: String; let api: String }
+        if let url = Bundle.main.url(forResource: "sources", withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let raw = try? JSONDecoder().decode([RawSource].self, from: data) {
+            var seen = Set<String>([VideoSource.ikanbotApi])
+            for r in raw where !r.api.isEmpty && seen.insert(r.api).inserted {
+                list.append(VideoSource(name: r.name, api: r.api, enabled: true))
+            }
+        }
+        return list
+    }
+
+    func toggleSource(_ source: VideoSource) {
+        if let idx = sources.firstIndex(where: { $0.api == source.api }) {
+            sources[idx].enabled.toggle()
+            saveSources()
+        }
+    }
+
+    func isFavorite(_ title: MediaTitle) -> Bool {
+        let wk = TextFormat.titleKey(title.name)
+        return favorites.contains { TextFormat.titleKey($0.name) == wk }
+    }
+
+    func toggleFavorite(_ title: MediaTitle) {
+        let wk = TextFormat.titleKey(title.name)
+        if let idx = favorites.firstIndex(where: { TextFormat.titleKey($0.name) == wk }) {
+            favorites.remove(at: idx)
+        } else {
+            favorites.insert(title, at: 0)
+        }
+        write(favorites, to: "favorites.json")
+    }
+
+    func rememberWatch(title: MediaTitle, episodeName: String, lineName: String, seconds: Double, duration: Double) {
+        let wk = TextFormat.titleKey(title.name)
+        history.removeAll { TextFormat.titleKey($0.title.name) == wk }
+        history.insert(WatchRecord(title: title, episodeName: episodeName, lineName: lineName, seconds: seconds, duration: duration, updatedAt: Date()), at: 0)
+        if history.count > 100 { history = Array(history.prefix(100)) }
+        write(history, to: "history.json")
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        write(history, to: "history.json")
+    }
+
+    func addSearchHistory(_ keyword: String) {
+        let clean = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        searchHistory.removeAll { $0 == clean }
+        searchHistory.insert(clean, at: 0)
+        if searchHistory.count > 20 { searchHistory = Array(searchHistory.prefix(20)) }
+        write(searchHistory, to: "search_history.json")
+    }
+
+    func clearSearchHistory() {
+        searchHistory.removeAll()
+        write(searchHistory, to: "search_history.json")
+    }
+
+    func saveDavConfig(_ config: WebDavConfig) {
+        davConfig = config
+        davStatus = config.enabled ? "已开启" : "未开启"
+        write(config, to: "webdav.json")
+    }
+
+    private func saveSources() { write(sources, to: "sources.json") }
+
+    private func read<T: Decodable>(_ name: String) -> T? {
+        guard let data = try? Data(contentsOf: file(name)) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func write<T: Encodable>(_ value: T, to name: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            try? data.write(to: file(name), options: .atomic)
+        }
+    }
+}

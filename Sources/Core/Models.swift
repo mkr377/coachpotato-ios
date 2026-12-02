@@ -30,6 +30,8 @@ struct MediaTitle: Identifiable, Codable, Hashable {
     var cover: String
     var note: String
     var summary: String
+    var countries: String = ""
+    var actors: String = ""
     var sourceApi: String = ""
     var sourceName: String = ""
     var remoteId: String = ""

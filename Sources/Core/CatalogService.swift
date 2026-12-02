@@ -15,56 +15,160 @@ final class CatalogService {
         self.session = URLSession(configuration: cfg)
     }
 
-    // MARK: - Douban Hot Feed & Poster Fallback
+    // MARK: - Douban Hot Feed (Channel + Area + Year + Pagination + Meta)
 
     enum HotChannel: String, CaseIterable, Identifiable {
-        case movie = "电影"
-        case tv = "剧集"
-        case show = "综艺"
-        case anime = "动漫"
+        case tv = "热门剧集"
+        case movie = "热门电影"
+        case show = "热门综艺"
+        case documentary = "热门纪录片"
         var id: String { rawValue }
+
+        var kind: String {
+            switch self {
+            case .tv: return "tv_hot"
+            case .movie: return "movie_hot_gaia"
+            case .show: return "show_hot"
+            case .documentary: return "tv_documentary"
+            }
+        }
     }
 
-    func fetchDoubanHot(channel: HotChannel, start: Int = 0) async throws -> [MediaTitle] {
-        let endpoint = channel == .movie ? "movie" : "tv"
-        let cats: String
-        let tags: String
-        switch channel {
-        case .movie: cats = "{}"; tags = ""
-        case .tv: cats = "{\"类型\":\"电视剧\"}"; tags = "电视剧"
-        case .show: cats = "{\"类型\":\"综艺\"}"; tags = "综艺"
-        case .anime: cats = "{\"类型\":\"动画\"}"; tags = "动画"
+    static let hotAreas = ["全部地区", "华语", "欧美", "日本", "韩国", "中国大陆", "中国香港", "中国台湾", "美国", "英国", "泰国"]
+    static let hotYears = ["全部年份", "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2020年代", "2010年代", "2000年代", "更早"]
+
+    struct HotPageResult {
+        let items: [MediaTitle]
+        let nextStart: Int
+        let hasMore: Bool
+    }
+
+    struct DoubanMeta {
+        let intro: String
+        let countries: String
+        let actors: String
+    }
+
+    func fetchDoubanHot(channel: HotChannel, area: String = "全部地区", year: String = "全部年份", start: Int = 0) async throws -> HotPageResult {
+        let a = (area.isEmpty || area == "全部地区") ? "" : area
+        let y = (year.isEmpty || year == "全部年份") ? "" : year
+        let filtered = !a.isEmpty || !y.isEmpty
+
+        let url: URL
+        if !filtered {
+            url = URL(string: "https://m.douban.com/rexxar/api/v2/subject_collection/\(channel.kind)/items?start=\(start)&count=30")!
+        } else {
+            let endpoint = channel == .movie ? "movie" : "tv"
+            var catPairs: [String] = []
+            var tagList: [String] = []
+            if channel == .show { catPairs.append("\"形式\":\"综艺\""); tagList.append("综艺") }
+            else if channel == .documentary { catPairs.append("\"形式\":\"纪录片\""); tagList.append("纪录片") }
+            if !a.isEmpty { catPairs.append("\"地区\":\"\(a)\""); tagList.append(a) }
+            if !y.isEmpty { tagList.append(y) }
+            let cats = "{\(catPairs.joined(separator: ","))}"
+            let tags = tagList.joined(separator: ",")
+            var comp = URLComponents(string: "https://m.douban.com/rexxar/api/v2/\(endpoint)/recommend")!
+            comp.queryItems = [
+                URLQueryItem(name: "refresh", value: "0"),
+                URLQueryItem(name: "start", value: "\(start)"),
+                URLQueryItem(name: "count", value: "30"),
+                URLQueryItem(name: "selected_categories", value: cats),
+                URLQueryItem(name: "uncollect", value: "false"),
+                URLQueryItem(name: "tags", value: tags)
+            ]
+            url = comp.url!
         }
-        var comp = URLComponents(string: "https://m.douban.com/rexxar/api/v2/\(endpoint)/recommend")!
-        comp.queryItems = [
-            URLQueryItem(name: "refresh", value: "0"),
-            URLQueryItem(name: "start", value: "\(start)"),
-            URLQueryItem(name: "count", value: "24"),
-            URLQueryItem(name: "selected_categories", value: cats),
-            URLQueryItem(name: "uncollect", value: "false"),
-            URLQueryItem(name: "tags", value: tags)
-        ]
-        var req = URLRequest(url: comp.url!)
+
+        var req = URLRequest(url: url)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
         let (data, _) = try await session.data(for: req)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = root["items"] as? [[String: Any]] else { return [] }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return HotPageResult(items: [], nextStart: start, hasMore: false)
+        }
+        let rows = (filtered ? root["items"] : root["subject_collection_items"]) as? [[String: Any]] ?? []
         var out: [MediaTitle] = []
-        for o in items {
+        var seen = Set<String>()
+        for o in rows.prefix(60) {
+            let id = "\(o["id"] ?? "")"
             let name = TextFormat.plain(o["title"] as? String)
-            guard !name.isEmpty else { continue }
-            let id = "\(o["id"] ?? name)"
+            guard !id.isEmpty, !name.isEmpty, seen.insert(id).inserted else { continue }
             var cover = ""
             if let pic = o["pic"] as? [String: Any] {
-                cover = (pic["normal"] as? String) ?? (pic["large"] as? String) ?? ""
+                cover = (pic["large"] as? String) ?? (pic["normal"] as? String) ?? ""
+            } else if let cov = o["cover"] as? [String: Any] {
+                cover = (cov["url"] as? String) ?? ""
             }
             let rating = (o["rating"] as? [String: Any])?["value"] as? Double ?? 0
+            let yearStr = "\(o["year"] ?? "")"
+            let score = rating > 0 ? String(format: "豆瓣 %.1f", rating) : "暂无评分"
+            let note = yearStr.isEmpty ? score : "\(yearStr) · \(score)"
             let subtitle = TextFormat.plain(o["card_subtitle"] as? String)
-            let note = rating > 0 ? String(format: "豆瓣 %.1f", rating) : subtitle
-            out.append(MediaTitle(key: "douban:\(id)", name: name, cover: cover, note: note, summary: subtitle))
+            let subMeta = parseDoubanSubtitle(subtitle)
+            let comment = TextFormat.plain(o["comment"] as? String)
+            out.append(MediaTitle(
+                key: "douban:\(id)",
+                name: name,
+                cover: cover,
+                note: note,
+                summary: comment,
+                countries: subMeta.countries,
+                actors: subMeta.actors,
+                sourceName: "豆瓣",
+                remoteId: id
+            ))
         }
-        return out
+        let total = root["total"] as? Int ?? -1
+        let nextStart = start + rows.count
+        let hasMore = !rows.isEmpty && (total >= 0 ? nextStart < total : rows.count >= 30)
+        return HotPageResult(items: out, nextStart: nextStart, hasMore: hasMore)
+    }
+
+    func fetchDoubanMeta(doubanId: String) async -> DoubanMeta {
+        guard !doubanId.isEmpty, doubanId.allSatisfy(\.isNumber) else {
+            return DoubanMeta(intro: "", countries: "", actors: "")
+        }
+        for ep in ["tv", "movie"] {
+            guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/\(ep)/\(doubanId)") else { continue }
+            var req = URLRequest(url: url)
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+            if let (data, _) = try? await session.data(for: req),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let intro = TextFormat.plain(obj["intro"] as? String)
+                let subtitle = TextFormat.plain(obj["card_subtitle"] as? String)
+                let subMeta = parseDoubanSubtitle(subtitle)
+                let countriesArr = (obj["countries"] as? [String])?.map { TextFormat.plain($0) }.filter { !$0.isEmpty } ?? []
+                let countries = countriesArr.isEmpty ? subMeta.countries : countriesArr.joined(separator: " / ")
+                var actorNames: [String] = []
+                if let arr = obj["actors"] as? [Any] {
+                    for el in arr.prefix(8) {
+                        if let dict = el as? [String: Any], let n = dict["name"] as? String, !n.isEmpty {
+                            actorNames.append(TextFormat.plain(n))
+                        } else if let s = el as? String, !s.isEmpty {
+                            actorNames.append(TextFormat.plain(s))
+                        }
+                    }
+                }
+                let actors = actorNames.isEmpty ? subMeta.actors : actorNames.joined(separator: " / ")
+                if !intro.isEmpty || !countries.isEmpty || !actors.isEmpty {
+                    return DoubanMeta(intro: intro.isEmpty ? subtitle : intro, countries: countries, actors: actors)
+                }
+            }
+        }
+        return DoubanMeta(intro: "", countries: "", actors: "")
+    }
+
+    private func parseDoubanSubtitle(_ subtitle: String) -> (countries: String, actors: String) {
+        guard !subtitle.isEmpty else { return ("", "") }
+        let parts = subtitle.components(separatedBy: "/")
+        let countries = parts.count >= 2
+            ? parts[1].split(whereSeparator: \.isWhitespace).prefix(6).map(String.init).joined(separator: " / ")
+            : ""
+        let actors = parts.count >= 5
+            ? parts[4].split(whereSeparator: \.isWhitespace).prefix(8).map(String.init).joined(separator: " / ")
+            : ""
+        return (countries, actors)
     }
 
     func fetchDoubanPoster(title: String) async -> String? {

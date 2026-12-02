@@ -230,8 +230,9 @@ final class DownloadEngine: ObservableObject {
             tasks[idx].error = ""
             let item = tasks[idx]
             saveStateLocked()
-            let job = Task { [weak self] in
-                await self?.runTask(item)
+            let job = Task<Void, Never> { [weak self] in
+                guard let self else { return }
+                await self.runTask(item)
             }
             activeJobs[item.id] = job
         }

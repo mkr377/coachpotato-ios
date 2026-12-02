@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-let brandBlue = Color(red: 0.0, green: 0.451, blue: 0.608) // #00739B
+let brandBlue = Color(red: 0.0, green: 115.0 / 255.0, blue: 155.0 / 255.0) // #00739B
 
 // Keep iOS interactive edge-swipe back gesture active when navigation bars are hidden
 extension UINavigationController: UIGestureRecognizerDelegate {
@@ -40,26 +40,82 @@ struct CoachpotatoApp: App {
                 .environmentObject(library)
                 .environmentObject(downloader)
                 .tint(brandBlue)
+                .preferredColorScheme(.light)
         }
     }
 }
 
 struct RootTabView: View {
+    @EnvironmentObject var library: LibraryStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
+    @State private var homeResetToken = UUID()
+    @State private var favResetToken = UUID()
+    @State private var profileResetToken = UUID()
+    @State private var lastAutoSync: Date = .distantPast
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            HomeTabView()
-                .tabItem { Label("首页", systemImage: "house") }
-                .tag(0)
+        VStack(spacing: 0) {
+            ZStack {
+                HomeTabView(resetToken: homeResetToken)
+                    .opacity(selectedTab == 0 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 0)
 
-            FavoritesTabView()
-                .tabItem { Label("收藏", systemImage: "bookmark") }
-                .tag(1)
+                FavoritesTabView(resetToken: favResetToken)
+                    .opacity(selectedTab == 1 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 1)
 
-            ProfileTabView()
-                .tabItem { Label("我的", systemImage: "person") }
-                .tag(2)
+                ProfileTabView(resetToken: profileResetToken)
+                    .opacity(selectedTab == 2 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            AndroidBottomNavBar(selectedTab: selectedTab) { tapped in
+                dismissKeyboard()
+                if selectedTab == tapped {
+                    // Tapping active tab resets its navigation stack to root (matches Android home()/library()/profile())
+                    if tapped == 0 { homeResetToken = UUID() }
+                    else if tapped == 1 { favResetToken = UUID() }
+                    else { profileResetToken = UUID() }
+                } else {
+                    if tapped == 0 { homeResetToken = UUID() }
+                    else if tapped == 1 { favResetToken = UUID() }
+                    else { profileResetToken = UUID() }
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        selectedTab = tapped
+                    }
+                }
+            }
+        }
+        .background(Color.white.ignoresSafeArea())
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                autoSyncIfNeeded()
+            }
+        }
+        .onAppear {
+            autoSyncIfNeeded()
+        }
+    }
+
+    private func autoSyncIfNeeded() {
+        guard library.davConfig.enabled,
+              !library.davConfig.url.isEmpty,
+              Date().timeIntervalSince(lastAutoSync) >= 60 else { return }
+        lastAutoSync = Date()
+        Task {
+            if let res = try? await CatalogService.shared.syncWebDav(
+                config: library.davConfig,
+                favorites: library.favorites,
+                history: library.history
+            ) {
+                await MainActor.run {
+                    library.applySync(favorites: res.favorites, history: res.history)
+                    library.davStatus = ""
+                }
+            }
         }
     }
 }

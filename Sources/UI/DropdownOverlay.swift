@@ -42,7 +42,7 @@ struct AnchorDropdownOverlay: View {
     let onDismiss: () -> Void
     @State private var revealed = false
 
-    private let rowHeight: CGFloat = 44
+    private let rowHeight: CGFloat = 48
 
     var body: some View {
         let menuWidth = min(max(state.anchorFrame.width, state.minWidth), containerSize.width - 16)
@@ -70,18 +70,16 @@ struct AnchorDropdownOverlay: View {
                         } label: {
                             HStack {
                                 Text(item.label)
-                                    .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? brandBlue : .primary)
-                                    .lineLimit(1)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(isSelected ? brandBlue : inkColor)
+                                    .lineLimit(2)
                                 Spacer(minLength: 0)
                             }
                             .padding(.horizontal, 12)
                             .frame(height: rowHeight)
-                            .background(isSelected ? Color(red: 0.91, green: 0.96, blue: 0.99) : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
                     }
                 }
                 .padding(4)

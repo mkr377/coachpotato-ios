@@ -40,6 +40,8 @@ struct AVPlayerSurfaceView: UIViewRepresentable {
 
 struct PlayerScreen: View {
     let launch: PlayerLaunch
+    var onChangeSource: ((String) -> Void)? = nil
+
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var downloader: DownloadEngine
     @Environment(\.dismiss) private var dismiss
@@ -49,7 +51,7 @@ struct PlayerScreen: View {
     @State private var lines: [MediaLine] = []
     @State private var lineIndex = 0
     @State private var episodeIndex = 0
-    @State private var loadingText = "正在加载线路…"
+    @State private var loadingText = "正在加载…"
     @State private var errorText = ""
 
     @State private var isPlaying = false
@@ -61,6 +63,7 @@ struct PlayerScreen: View {
     @State private var isFullscreen = false
     @State private var showControls = true
     @State private var showBatchSheet = false
+    @State private var showLandscapeEpisodesSheet = false
     @State private var selectedBatch = Set<Int>()
     @State private var anchorFrames: [String: CGRect] = [:]
     @State private var activeDropdown: AnchorDropdownState?
@@ -85,143 +88,190 @@ struct PlayerScreen: View {
         return l.episodes[episodeIndex]
     }
 
+    private var effectiveTitle: MediaTitle { resolvedTitle ?? launch.title }
+
+    private var cleanSourceLabel: String {
+        let base = effectiveTitle.sourceName.isEmpty
+            ? (launch.isOffline ? "本地离线" : "在线片源")
+            : effectiveTitle.sourceName.replacingOccurrences(of: "（GitHub）", with: "")
+        if let l = currentLine, !l.name.isEmpty {
+            return "\(base) · \(l.name)"
+        }
+        return base
+    }
+
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width > geo.size.height
+            let videoH = isFullscreen ? geo.size.height : (wide ? geo.size.height * 0.62 : round(geo.size.width * 9.0 / 16.0))
+
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
-                    videoBox(width: geo.size.width, height: isFullscreen ? geo.size.height : (wide ? geo.size.height * 0.62 : geo.size.width * 9 / 16))
+                    // Black player area (video + bottom controls bar, exact Android playerArea)
+                    VStack(spacing: 0) {
+                        videoBox(width: geo.size.width, height: isFullscreen ? max(1, videoH - 48) : videoH, wide: wide)
+                        controlsBar(wide: wide)
+                    }
+                    .background(Color.black)
 
                     if !isFullscreen {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 0) {
-                                // Row 1: Title + Favorite bookmark (matches Android)
-                                HStack(alignment: .center) {
-                                    Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
-                                        .font(.system(size: 20, weight: .bold))
-                                        .lineLimit(2)
-                                    Spacer()
-                                    Button {
-                                        library.toggleFavorite(launch.title)
-                                    } label: {
-                                        Image(systemName: library.isFavorite(launch.title) ? "bookmark.fill" : "bookmark")
-                                            .font(.system(size: 20))
-                                            .foregroundStyle(brandBlue)
-                                            .frame(width: 44, height: 44)
-                                    }
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Row 1: Title (20pt Bold INK) + Bookmark (48x48 BLUE)
+                            HStack(alignment: .center, spacing: 4) {
+                                Text(effectiveTitle.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
+                                    .font(.system(size: 20, weight: .bold))
+                                    .foregroundStyle(inkColor)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                                Button {
+                                    library.toggleFavorite(effectiveTitle)
+                                } label: {
+                                    AndroidIcons.playerGlyph(.bookmark(filled: library.isFavorite(effectiveTitle)), color: brandBlue)
                                 }
-                                .padding(.top, 8)
+                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 12))
+                            }
+                            .padding(.leading, 16)
+                            .padding(.trailing, 8)
+                            .padding(.top, 8)
 
-                                // Row 2: Source/Line picker + 下载 + 换源 (matches Android)
-                                HStack(spacing: 4) {
-                                    if lines.count > 1 {
-                                        Button {
-                                            if activeDropdown != nil { activeDropdown = nil; return }
-                                            activeDropdown = AnchorDropdownState(
-                                                items: lines.enumerated().map { AnchorDropdownItem(id: "\($0.offset)", label: $0.element.name) },
-                                                selectedId: "\(lineIndex)",
-                                                anchorFrame: anchorFrames["player-line"] ?? .zero,
-                                                minWidth: 160,
-                                                maxHeight: 280,
-                                                alignTrailing: false
-                                            ) { picked in
-                                                if let idx = Int(picked), idx < lines.count {
-                                                    lineIndex = idx
-                                                    episodeIndex = min(episodeIndex, max(0, lines[idx].episodes.count - 1))
-                                                    playCurrent(seekTo: currentSeconds)
-                                                }
-                                            }
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Text("\(launch.title.sourceName.isEmpty ? "本地" : launch.title.sourceName) · \(currentLine?.name ?? "")")
-                                                    .font(.system(size: 13))
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                                Image(systemName: "chevron.down")
-                                                    .font(.system(size: 10))
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .frame(height: 44)
+                            // Row 2: Source·Line button (13pt BLUE) + 下载 (12pt BLUE) + 换源 (12pt BLUE)
+                            HStack(spacing: 0) {
+                                Button {
+                                    guard lines.count > 1 else { return }
+                                    if activeDropdown != nil { activeDropdown = nil; return }
+                                    activeDropdown = AnchorDropdownState(
+                                        items: lines.enumerated().map { AnchorDropdownItem(id: "\($0.offset)", label: "\($0.element.name) · \($0.element.episodes.count) 集") },
+                                        selectedId: "\(lineIndex)",
+                                        anchorFrame: anchorFrames["player-line"] ?? .zero,
+                                        minWidth: 176,
+                                        maxHeight: 280,
+                                        alignTrailing: false
+                                    ) { picked in
+                                        if let idx = Int(picked), idx < lines.count {
+                                            lineIndex = idx
+                                            episodeIndex = min(episodeIndex, max(0, lines[idx].episodes.count - 1))
+                                            playCurrent(seekTo: currentSeconds)
                                         }
-                                        .buttonStyle(.plain)
-                                        .trackDropdownAnchor("player-line", in: .named("player-root"))
-                                    } else {
-                                        Text(launch.title.sourceName.isEmpty ? "本地离线" : launch.title.sourceName)
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(cleanSourceLabel)
                                             .font(.system(size: 13))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(brandBlue)
                                             .lineLimit(1)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .frame(height: 44)
-                                    }
-
-                                    if !launch.isOffline, let ep = currentEpisode {
-                                        Button {
-                                            if activeDropdown != nil { activeDropdown = nil; return }
-                                            var opts: [AnchorDropdownItem] = [AnchorDropdownItem(id: "cur", label: "下载本集（\(ep.name)）")]
-                                            if let l = currentLine, l.episodes.count > 1 {
-                                                opts.append(AnchorDropdownItem(id: "batch", label: "批量下载多集（共 \(l.episodes.count) 集）"))
-                                            }
-                                            activeDropdown = AnchorDropdownState(
-                                                items: opts,
-                                                selectedId: "",
-                                                anchorFrame: anchorFrames["player-dl"] ?? .zero,
-                                                minWidth: 186,
-                                                maxHeight: 200,
-                                                alignTrailing: true
-                                            ) { picked in
-                                                if picked == "cur" {
-                                                    downloader.enqueue(titleName: launch.title.name, episodeName: ep.name, url: ep.url, cover: launch.title.cover)
-                                                } else if picked == "batch", let l = currentLine {
-                                                    selectedBatch = Set(0..<min(5, l.episodes.count))
-                                                    showBatchSheet = true
-                                                }
-                                            }
-                                        } label: {
-                                            Text(downloadButtonLabel(ep))
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(.primary)
-                                                .frame(width: 48, height: 44)
+                                        if lines.count > 1 {
+                                            AndroidIcons.chevronDown(size: 14, color: brandBlue)
                                         }
-                                        .buttonStyle(.plain)
-                                        .trackDropdownAnchor("player-dl", in: .named("player-root"))
                                     }
+                                    .padding(.horizontal, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .frame(height: 48)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
+                                .trackDropdownAnchor("player-line", in: .named("player-root"))
 
-                                    Button("换源") { dismiss() }
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.primary)
-                                        .frame(width: 48, height: 44)
+                                if !launch.isOffline, let ep = currentEpisode {
+                                    Button {
+                                        if activeDropdown != nil { activeDropdown = nil; return }
+                                        var opts: [AnchorDropdownItem] = []
+                                        if let ex = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name),
+                                           ex.status == "downloading" || ex.status == "queued" {
+                                            opts.append(AnchorDropdownItem(id: "cancel", label: "取消下载本集"))
+                                        } else if let ex = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name),
+                                                  ex.status == "done" {
+                                            opts.append(AnchorDropdownItem(id: "done", label: "本集已下载"))
+                                        } else {
+                                            opts.append(AnchorDropdownItem(id: "cur", label: "下载本集"))
+                                        }
+                                        if let l = currentLine, l.episodes.count > 1 {
+                                            opts.append(AnchorDropdownItem(id: "batch", label: "批量下载多集（共 \(l.episodes.count) 集）"))
+                                        }
+                                        activeDropdown = AnchorDropdownState(
+                                            items: opts,
+                                            selectedId: "",
+                                            anchorFrame: anchorFrames["player-dl"] ?? .zero,
+                                            minWidth: 196,
+                                            maxHeight: 220,
+                                            alignTrailing: true
+                                        ) { picked in
+                                            if picked == "cur" {
+                                                downloader.enqueue(titleName: effectiveTitle.name, episodeName: ep.name, url: ep.url, cover: effectiveTitle.cover)
+                                            } else if picked == "cancel", let ex = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name) {
+                                                downloader.cancel(ex.id)
+                                            } else if picked == "batch", let l = currentLine {
+                                                selectedBatch = Set(0..<min(5, l.episodes.count))
+                                                showBatchSheet = true
+                                            }
+                                        }
+                                    } label: {
+                                        Text(downloadButtonLabel(ep))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(brandBlue)
+                                            .frame(width: 48, height: 48)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
+                                    .trackDropdownAnchor("player-dl", in: .named("player-root"))
                                 }
 
-                                // Row 3: 选集 + Grid (matches Android)
-                                if let l = currentLine, !l.episodes.isEmpty {
-                                    Text("选集")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .padding(.top, 8)
-                                        .padding(.bottom, 10)
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 8)], spacing: 8) {
+                                Button {
+                                    let workName = effectiveTitle.name.components(separatedBy: " · ").first ?? effectiveTitle.name
+                                    dismiss()
+                                    onChangeSource?(workName)
+                                } label: {
+                                    Text("换源")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(brandBlue)
+                                        .frame(width: 48, height: 48)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
+                            }
+                            .padding(.horizontal, 8)
+
+                            // Row 3: 选集 · N 集 (16pt Bold INK)
+                            let epCount = currentLine?.episodes.count ?? 0
+                            Text(epCount == 0 ? "暂无可选分集" : "选集 · \(epCount) 集")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(inkColor)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 12)
+                                .padding(.bottom, 8)
+
+                            // Row 4: Inline 4-col / 6-col Episode Grid (#E0F4FB active, #F3F5F6 inactive, 12pt BLUE text, 52pt height, 10pt radius)
+                            if let l = currentLine, !l.episodes.isEmpty {
+                                ScrollView {
+                                    LazyVGrid(columns: androidEpisodeGridColumns(width: geo.size.width), spacing: 4) {
                                         ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
+                                            let selected = idx == episodeIndex
                                             Button {
                                                 episodeIndex = idx
                                                 playCurrent(seekTo: 0)
                                             } label: {
                                                 Text(ep.name)
-                                                    .font(.system(size: 13))
-                                                    .lineLimit(1)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(brandBlue)
+                                                    .lineLimit(2)
+                                                    .multilineTextAlignment(.center)
+                                                    .padding(.horizontal, 2)
                                                     .frame(maxWidth: .infinity)
-                                                    .padding(.vertical, 10)
-                                                    .padding(.horizontal, 6)
-                                                    .background(idx == episodeIndex ? brandBlue : Color(red: 0.95, green: 0.96, blue: 0.97))
-                                                    .foregroundStyle(idx == episodeIndex ? .white : .primary)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                    .frame(height: 52)
+                                                    .background(selected ? navActivePillColor : pillInactiveColor)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 10))
                                             }
+                                            .buttonStyle(.plain)
                                         }
                                     }
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 4)
+                                    .padding(.bottom, 16)
                                 }
+                            } else {
+                                Spacer()
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 20)
                         }
+                        .background(Color.white)
                     }
                 }
 
@@ -233,20 +283,21 @@ struct PlayerScreen: View {
             }
             .coordinateSpace(name: "player-root")
             .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
-            .background(isFullscreen ? Color.black : Color(.systemBackground))
+            .background(isFullscreen ? Color.black : Color.white)
             .ignoresSafeArea(edges: isFullscreen ? .all : [])
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(isFullscreen)
         .sheet(isPresented: $showBatchSheet) { batchDownloadSheet }
+        .sheet(isPresented: $showLandscapeEpisodesSheet) { landscapeEpisodesSheet }
         .onAppear { setupAndStart() }
         .onDisappear { cleanup() }
     }
 
     @ViewBuilder
-    private func videoBox(width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
+    private func videoBox(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
+        ZStack(alignment: .topLeading) {
             AVPlayerSurfaceView(player: player)
                 .frame(width: width, height: height)
 
@@ -256,9 +307,6 @@ struct PlayerScreen: View {
                 .onTapGesture(count: 2) {
                     togglePlay()
                     flashHint(isPlaying ? "继续播放" : "已暂停")
-                }
-                .onTapGesture(count: 1) {
-                    withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
                 }
                 .gesture(
                     DragGesture(minimumDistance: 12)
@@ -270,159 +318,271 @@ struct PlayerScreen: View {
                         }
                 )
 
-            if !gestureHint.isEmpty {
-                Text(gestureHint)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .background(Color.black.opacity(0.75))
-                    .clipShape(Capsule())
-            } else if !errorText.isEmpty {
-                VStack(spacing: 8) {
-                    Text(errorText).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.center)
-                    Button("重试") { playCurrent(seekTo: currentSeconds) }
-                        .buttonStyle(.borderedProminent)
-                }
-                .padding(14)
-                .background(Color.black.opacity(0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .padding(.horizontal, 24)
-            } else if !loadingText.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().tint(.white)
-                    Text(loadingText).font(.footnote).foregroundStyle(.white)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(Color.black.opacity(0.7))
-                .clipShape(Capsule())
-            }
-
-            if showControls {
-                VStack {
-                    HStack {
-                        Button {
-                            if isFullscreen { isFullscreen = false } else { dismiss() }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.black.opacity(0.55))
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        Text(launch.title.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            if activeDropdown != nil { activeDropdown = nil; return }
-                            let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
-                            activeDropdown = AnchorDropdownState(
-                                items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
-                                selectedId: String(format: "%.3g", playbackRate),
-                                anchorFrame: anchorFrames["player-speed"] ?? .zero,
-                                minWidth: 88,
-                                maxHeight: 240,
-                                alignTrailing: true
-                            ) { picked in
-                                if let r = Float(picked) {
-                                    playbackRate = r
-                                    if isPlaying { player.rate = r }
-                                }
-                            }
-                        } label: {
-                            Text(String(format: "%.3gx", playbackRate))
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Color.black.opacity(0.45))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .trackDropdownAnchor("player-speed", in: .named("player-root"))
+            // Top-left Close X (exact Android PlayerButton("退出播放") with 0x99000000 corner pill)
+            HStack {
+                Button {
+                    if isFullscreen {
+                        toggleFullscreen(false)
+                    } else {
+                        dismiss()
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, isFullscreen ? 24 : 8)
+                } label: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18)
+                            .fill(Color.black.opacity(0.60))
+                            .frame(width: 34, height: 34)
+                        AndroidIcons.playerGlyph(.close, color: .white, scale: 0.8)
+                    }
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
+                Spacer()
+
+                // Top-right Speed Pill (0.75x / 1x / 1.25x / 1.5x / 2x) -> Android-style dropdown
+                Button {
+                    if activeDropdown != nil { activeDropdown = nil; return }
+                    let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+                    activeDropdown = AnchorDropdownState(
+                        items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
+                        selectedId: String(format: "%.3g", playbackRate),
+                        anchorFrame: anchorFrames["player-speed"] ?? .zero,
+                        minWidth: 88,
+                        maxHeight: 260,
+                        alignTrailing: true
+                    ) { picked in
+                        if let r = Float(picked) {
+                            playbackRate = r
+                            if isPlaying { player.rate = r }
+                        }
+                    }
+                } label: {
+                    Text(String(format: "%.3gx", playbackRate))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .trackDropdownAnchor("player-speed", in: .named("player-root"))
+                .padding(.top, 10)
+                .padding(.trailing, 12)
+            }
+            .padding(.top, isFullscreen ? 12 : 0)
+
+            // Center status / gesture feedback box (exact Android videoStatus / gestureHint)
+            VStack {
+                Spacer()
+                HStack {
                     Spacer()
-
-                    HStack(spacing: 10) {
-                        Button { togglePlay() } label: {
-                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    if !gestureHint.isEmpty {
+                        Text(gestureHint)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Color.black.opacity(0.80))
+                            .clipShape(RoundedRectangle(cornerRadius: 18))
+                    } else if !errorText.isEmpty {
+                        VStack(spacing: 8) {
+                            Text(errorText)
+                                .font(.system(size: 13))
                                 .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
-                        }
-                        Text(TextFormat.clock(isScrubbing ? scrubSeconds : currentSeconds))
-                            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
-                        Slider(
-                            value: Binding(
-                                get: { isScrubbing ? scrubSeconds : currentSeconds },
-                                set: { val in
-                                    isScrubbing = true
-                                    scrubSeconds = val
-                                }
-                            ),
-                            in: 0...max(1, durationSeconds),
-                            onEditingChanged: { editing in
-                                if !editing {
-                                    seekTo(scrubSeconds)
-                                    isScrubbing = false
-                                }
-                            }
-                        )
-                        .tint(.cyan)
-                        Text(TextFormat.clock(durationSeconds))
-                            .font(.caption2.monospacedDigit()).foregroundStyle(.white)
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.15)) { isFullscreen.toggle() }
-                        } label: {
-                            Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                            Button("重试") { playCurrent(seekTo: currentSeconds) }
+                                .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(brandBlue)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(Color.black.opacity(0.73))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 24)
+                    } else if !loadingText.isEmpty {
+                        Text(loadingText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Color.black.opacity(0.73))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom))
+                    Spacer()
                 }
+                Spacer()
             }
+            .allowsHitTesting(!errorText.isEmpty)
         }
         .frame(width: width, height: height)
         .background(Color.black)
     }
 
     @ViewBuilder
+    private func controlsBar(wide: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                togglePlay()
+            } label: {
+                AndroidIcons.playerGlyph(isPlaying ? .pause : .play, color: .white, scale: 0.8)
+            }
+            .buttonStyle(.plain)
+
+            Text(TextFormat.clock(isScrubbing ? scrubSeconds : currentSeconds))
+                .font(.system(size: 11))
+                .foregroundStyle(.white)
+                .frame(width: 44, alignment: .leading)
+
+            Slider(
+                value: Binding(
+                    get: { isScrubbing ? scrubSeconds : currentSeconds },
+                    set: { val in
+                        isScrubbing = true
+                        scrubSeconds = val
+                    }
+                ),
+                in: 0...max(1, durationSeconds),
+                onEditingChanged: { editing in
+                    if !editing {
+                        seekTo(scrubSeconds)
+                        isScrubbing = false
+                    }
+                }
+            )
+            .tint(seekCyanColor)
+            .disabled(durationSeconds <= 0)
+
+            if wide || isFullscreen {
+                Button {
+                    if let l = currentLine, !l.episodes.isEmpty {
+                        showLandscapeEpisodesSheet = true
+                    }
+                } label: {
+                    AndroidIcons.playerGlyph(.episodes, color: (currentLine?.episodes.isEmpty == false) ? .white : .gray, scale: 0.8)
+                }
+                .buttonStyle(.plain)
+                .disabled(currentLine?.episodes.isEmpty != false)
+            }
+
+            Button {
+                toggleFullscreen(!isFullscreen)
+            } label: {
+                AndroidIcons.playerGlyph(.fullscreen(exit: isFullscreen), color: .white, scale: 0.8)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 48)
+        .background(Color.black)
+    }
+
+    private func toggleFullscreen(_ enter: Bool) {
+        isFullscreen = enter
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            let mask: UIInterfaceOrientationMask = enter ? .landscape : .allButUpsideDown
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
+    }
+
+    private var landscapeEpisodesSheet: some View {
+        NavigationStack {
+            ScrollView {
+                if let l = currentLine {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 6)], spacing: 6) {
+                        ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
+                            let selected = idx == episodeIndex
+                            Button {
+                                episodeIndex = idx
+                                showLandscapeEpisodesSheet = false
+                                playCurrent(seekTo: 0)
+                            } label: {
+                                Text(ep.name)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(brandBlue)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 48)
+                                    .background(selected ? navActivePillColor : pillInactiveColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("选集 · \(currentLine?.name ?? "")")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { showLandscapeEpisodesSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
     private var batchDownloadSheet: some View {
         NavigationStack {
-            List {
+            VStack(spacing: 0) {
                 if let l = currentLine {
-                    ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
-                        Button {
-                            if selectedBatch.contains(idx) { selectedBatch.remove(idx) }
-                            else { selectedBatch.insert(idx) }
-                        } label: {
-                            HStack {
-                                Image(systemName: selectedBatch.contains(idx) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedBatch.contains(idx) ? Color.accentColor : .secondary)
-                                Text(ep.name).foregroundStyle(.primary)
-                                Spacer()
+                    HStack {
+                        AndroidTextButton(title: "全选", height: 40) {
+                            selectedBatch = Set(0..<l.episodes.count)
+                        }
+                        AndroidTextButton(title: "清空", height: 40) {
+                            selectedBatch.removeAll()
+                        }
+                        Spacer()
+                        Text("已选 \(selectedBatch.count) 集")
+                            .font(.system(size: 13))
+                            .foregroundStyle(secondaryColor)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
+                            ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
+                                let picked = selectedBatch.contains(idx)
+                                Button {
+                                    if picked { selectedBatch.remove(idx) } else { selectedBatch.insert(idx) }
+                                } label: {
+                                    Text(ep.name)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(brandBlue)
+                                        .lineLimit(2)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 48)
+                                        .background(picked ? navActivePillColor : pillInactiveColor)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(16)
                     }
                 }
             }
-            .navigationTitle("批量下载多集")
+            .navigationTitle("批量下载选集")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { showBatchSheet = false } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showBatchSheet = false }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("加入队列 (\(selectedBatch.count))") {
+                    Button("开始下载") {
                         if let l = currentLine {
                             for idx in selectedBatch.sorted() where idx < l.episodes.count {
                                 let ep = l.episodes[idx]
-                                downloader.enqueue(titleName: launch.title.name, episodeName: ep.name, url: ep.url, cover: launch.title.cover)
+                                downloader.enqueue(titleName: effectiveTitle.name, episodeName: ep.name, url: ep.url, cover: effectiveTitle.cover)
                             }
                         }
                         showBatchSheet = false
@@ -439,16 +599,39 @@ struct PlayerScreen: View {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
 
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
-            guard !isScrubbing else { return }
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { time in
             let sec = time.seconds
-            if sec.isFinite && sec >= 0 { currentSeconds = sec }
-            if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
-                durationSeconds = dur
-                if !loadingText.isEmpty { loadingText = "" }
+            if sec.isFinite && !isScrubbing {
+                currentSeconds = max(0, sec)
+            }
+            if let item = player.currentItem {
+                let dur = item.duration.seconds
+                if dur.isFinite && dur > 0 { durationSeconds = dur }
+                if item.status == .readyToPlay && player.timeControlStatus == .playing {
+                    loadingText = ""
+                } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                    loadingText = "正在缓冲视频…"
+                } else if item.status == .failed {
+                    loadingText = ""
+                    errorText = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
+                }
             }
             isPlaying = player.timeControlStatus == .playing
+            if Int(currentSeconds) % 10 == 0 && isPlaying {
+                saveWatch()
+            }
+        }
+
+        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { _ in
+            guard let l = currentLine else { return }
+            saveWatch()
+            if episodeIndex + 1 < l.episodes.count {
+                episodeIndex += 1
+                playCurrent(seekTo: 0)
+            } else {
+                isPlaying = false
+                loadingText = "播放结束"
+            }
         }
 
         if !launch.initialLines.isEmpty {
@@ -522,7 +705,7 @@ struct PlayerScreen: View {
         liveHandle?.close()
         liveHandle = nil
         errorText = ""
-        loadingText = "正在缓冲…"
+        loadingText = "正在缓冲视频…"
         durationSeconds = 0
         currentSeconds = startSec
 
@@ -571,7 +754,7 @@ struct PlayerScreen: View {
 
     private func saveWatch() {
         guard let ep = currentEpisode, !launch.isOffline else { return }
-        var itemToSave = resolvedTitle ?? launch.title
+        var itemToSave = effectiveTitle
         if itemToSave.sourceApi.isEmpty, let src = launch.source {
             itemToSave.sourceApi = src.api
             if itemToSave.sourceName.isEmpty { itemToSave.sourceName = src.name }
@@ -586,11 +769,13 @@ struct PlayerScreen: View {
     }
 
     private func cleanup() {
+        if isFullscreen { toggleFullscreen(false) }
         saveWatch()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
             timeObserver = nil
         }
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         player.pause()
         player.replaceCurrentItem(with: nil)
         liveHandle?.close()
@@ -664,11 +849,11 @@ struct PlayerScreen: View {
     }
 
     private func downloadButtonLabel(_ ep: MediaEpisode) -> String {
-        if let t = downloader.find(titleName: launch.title.name, episodeName: ep.name) {
+        if let t = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name) {
             switch t.status {
             case "done": return "已下载"
             case "downloading": return "\(Int(t.progress.rounded()))%"
-            case "queued": return "排队中"
+            case "queued": return "排队"
             default: break
             }
         }

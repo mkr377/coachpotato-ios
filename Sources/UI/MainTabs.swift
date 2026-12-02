@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - Authenticated Poster Loader (Fixes Douban 403 Hotlink Protection)
+// MARK: - Authenticated Poster Loader (1:1 Android readArtwork + Permissive TLS)
 
 final class PosterImageLoader {
     static let shared = PosterImageLoader()
@@ -20,12 +20,15 @@ final class PosterImageLoader {
     }
 
     func load(urlString: String) async -> UIImage? {
-        var normalized = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalized.hasPrefix("//") { normalized = "https:\(normalized)" }
-        else if normalized.hasPrefix("http://") { normalized = "https://" + normalized.dropFirst(7) }
-        guard !normalized.isEmpty else { return nil }
-        if let hit = cache.object(forKey: normalized as NSString) { return hit }
-        guard let url = URL(string: normalized) else { return nil }
+        var raw = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hintRange = raw.range(of: "@(?:Referer|User-Agent|Cookie)=", options: [.regularExpression, .caseInsensitive]) {
+            raw = String(raw[..<hintRange.lowerBound])
+        }
+        if raw.hasPrefix("//") { raw = "https:\(raw)" }
+        else if raw.hasPrefix("http://") { raw = "https://" + raw.dropFirst(7) }
+        guard !raw.isEmpty else { return nil }
+        if let hit = cache.object(forKey: raw as NSString) { return hit }
+        guard let url = URL(string: raw) else { return nil }
         var req = URLRequest(url: url)
         let host = (url.host ?? "").lowercased()
         if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
@@ -39,7 +42,7 @@ final class PosterImageLoader {
             let (data, resp) = try await session.data(for: req)
             if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
             if let img = UIImage(data: data) {
-                cache.setObject(img, forKey: normalized as NSString)
+                cache.setObject(img, forKey: raw as NSString)
                 return img
             }
         } catch {}
@@ -57,15 +60,11 @@ struct RemotePosterImage: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.93, green: 0.94, blue: 0.96)
+            posterPlaceholderColor
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-            } else {
-                Image(systemName: "film")
-                    .font(.title3)
-                    .foregroundStyle(.secondary.opacity(0.4))
             }
         }
         .clipped()
@@ -113,7 +112,7 @@ struct RemotePosterImage: View {
 struct MarqueeText: View {
     let text: String
     var font: Font = .system(size: 12)
-    var color: Color = .secondary
+    var color: Color = secondaryColor
 
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
@@ -197,6 +196,7 @@ struct MarqueeText: View {
     }
 }
 
+/// Exact Android `MainActivity.contextHeader` (height 56, left 16, right 8, 20sp Bold INK)
 struct SubPageHeader<Trailing: View>: View {
     let title: String
     @ViewBuilder let trailing: () -> Trailing
@@ -207,20 +207,22 @@ struct SubPageHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 0) {
             Text(title)
                 .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(inkColor)
                 .lineLimit(1)
             Spacer()
             trailing()
         }
-        .padding(.horizontal, 16)
-        .frame(height: 52)
-        .background(Color(.systemBackground))
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .frame(height: 56)
+        .background(Color.white)
     }
 }
 
+/// Exact Android `posterCard` (1:1.4 portrait ratio, 10pt radius, 2-line reserved 14pt INK title, 12pt SECONDARY caption)
 struct PosterCardView: View {
     let title: MediaTitle
     var subtitleOverride: String? = nil
@@ -228,35 +230,143 @@ struct PosterCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            RemotePosterImage(urlString: title.cover, titleName: title.name, preferDouban: marqueeSubtitle)
-                .aspectRatio(0.71, contentMode: .fit)
+            Color.clear
+                .aspectRatio(1.0 / 1.4, contentMode: .fit)
+                .overlay(
+                    RemotePosterImage(urlString: title.cover, titleName: title.name, preferDouban: marqueeSubtitle)
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 10))
 
             Text(title.name)
                 .font(.system(size: 14))
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
-                .foregroundStyle(.primary)
+                .foregroundStyle(inkColor)
                 .padding(.top, 8)
 
             let sub = subtitleOverride ?? title.note
             if marqueeSubtitle {
-                MarqueeText(text: sub, font: .system(size: 12), color: .secondary)
+                MarqueeText(text: sub, font: .system(size: 12), color: secondaryColor)
                     .padding(.top, 3)
+                    .padding(.bottom, 8)
             } else {
                 Text(sub)
                     .font(.system(size: 12))
                     .lineLimit(1)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryColor)
                     .padding(.top, 3)
+                    .padding(.bottom, 8)
             }
         }
     }
 }
 
-// MARK: - 1. Home Tab (Android 1:1)
+// MARK: - Search History Wrapping Chips (1:1 Android updateSearchHistoryOverlay)
+
+struct SearchHistoryChipsCard: View {
+    let items: [String]
+    let containerWidth: CGFloat
+    let onSelect: (String) -> Void
+    let onRemove: (String) -> Void
+    let onClear: () -> Void
+
+    private var rows: [[String]] {
+        let maxW = max(180, containerWidth - 24 - 28)
+        let font = UIFont.systemFont(ofSize: 13)
+        var result: [[String]] = []
+        var cur: [String] = []
+        var usedW: CGFloat = 0
+        for term in items {
+            let disp = term.count > 14 ? String(term.prefix(14)) + "…" : term
+            let textW = (disp as NSString).size(withAttributes: [.font: font]).width
+            let chipW = ceil(textW) + 46
+            if cur.isEmpty || usedW + chipW <= maxW {
+                cur.append(term)
+                usedW += chipW + 8
+            } else {
+                result.append(cur)
+                cur = [term]
+                usedW = chipW + 8
+            }
+        }
+        if !cur.isEmpty { result.append(cur) }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("最近搜索")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(secondaryColor)
+                Spacer()
+                Button("清空", action: onClear)
+                    .font(.system(size: 13))
+                    .foregroundStyle(secondaryColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
+            }
+            .padding(.bottom, 8)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 8) {
+                            ForEach(row, id: \.self) { term in
+                                let disp = term.count > 14 ? String(term.prefix(14)) + "…" : term
+                                HStack(spacing: 0) {
+                                    Button {
+                                        onSelect(term)
+                                    } label: {
+                                        Text(disp)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(inkColor)
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        onRemove(term)
+                                    } label: {
+                                        Text("×")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(secondaryColor)
+                                            .padding(.leading, 6)
+                                            .padding(.trailing, 2)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.leading, 12)
+                                .padding(.trailing, 8)
+                                .padding(.vertical, 6)
+                                .background(chipBgColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 220)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(borderStrokeColor, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+    }
+}
+
+// MARK: - 1. Home Tab ("推荐" — Exact Android 1:1)
 
 struct HomeTabView: View {
+    let resetToken: UUID
     @EnvironmentObject var library: LibraryStore
     @State private var path = NavigationPath()
     @State private var channel: CatalogService.HotChannel = .tv
@@ -273,58 +383,96 @@ struct HomeTabView: View {
     @State private var anchorFrames: [String: CGRect] = [:]
     @State private var activeDropdown: AnchorDropdownState?
 
-    private let gridColumns = [GridItem(.adaptive(minimum: 106, maximum: 170), spacing: 12)]
     private var filterKey: String { "\(channel.kind)|\(area)|\(year)" }
+    private var searchHint: String {
+        guard let first = items.first?.name, !first.isEmpty else { return "搜索电影、电视剧" }
+        let base = first.components(separatedBy: CharacterSet(charactersIn: "· ")).first ?? first
+        return String(base.prefix(12))
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             GeometryReader { rootGeo in
-                ZStack(alignment: .top) {
+                let cols = androidPosterGridColumns(width: rootGeo.size.width)
+                let showFooter = loadingMore || !errorMsg.isEmpty || (!hasMore && !items.isEmpty)
+
+                ZStack(alignment: .topLeading) {
                     VStack(spacing: 0) {
-                        // Search capsule + History icon
-                        HStack(spacing: 10) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(.secondary)
-                                TextField("搜索电影、电视剧", text: $searchText)
-                                    .font(.system(size: 14))
-                                    .focused($searchFocused)
-                                    .submitLabel(.search)
-                                    .onSubmit { submitSearch() }
-                                if !searchText.isEmpty {
-                                    Button { searchText = "" } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundStyle(.secondary)
+                        // 1:1 Android searchHeader (height 56, horizontal padding 8)
+                        HStack(spacing: 0) {
+                            HStack(spacing: 0) {
+                                ZStack(alignment: searchFocused ? .leading : .center) {
+                                    if searchText.isEmpty {
+                                        Text(searchHint)
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(Color(red: 104.0 / 255.0, green: 109.0 / 255.0, blue: 115.0 / 255.0))
+                                            .lineLimit(1)
+                                    }
+                                    TextField("", text: $searchText)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(inkColor)
+                                        .multilineTextAlignment(searchFocused ? .leading : .center)
+                                        .focused($searchFocused)
+                                        .submitLabel(.search)
+                                        .onSubmit { submitSearch() }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+
+                                if !(searchFocused && searchText.isEmpty) {
+                                    Button {
+                                        if searchFocused {
+                                            searchText = ""
+                                        } else {
+                                            submitSearch()
+                                        }
+                                    } label: {
+                                        AndroidIcons.searchInlineIcon(
+                                            showClear: searchFocused && !searchText.isEmpty,
+                                            active: searchFocused
+                                        )
+                                    }
+                                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                                } else {
+                                    Spacer().frame(width: 12)
+                                }
+                            }
+                            .padding(.leading, 16)
+                            .frame(height: 40)
+                            .background(searchFocused ? pillActiveColor : pillInactiveColor)
+                            .clipShape(Capsule())
+                            .padding(.vertical, 4)
+
+                            Button {
+                                if searchFocused {
+                                    submitSearch()
+                                } else {
+                                    path.append(AppRoute.history)
+                                }
+                            } label: {
+                                Group {
+                                    if searchFocused {
+                                        Text("搜索")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(inkColor)
+                                    } else {
+                                        AndroidIcons.history(size: 24, color: brandBlue)
                                     }
                                 }
+                                .frame(width: 60, height: 48)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(searchFocused ? Color(red: 0.91, green: 0.96, blue: 0.99) : Color(red: 0.95, green: 0.96, blue: 0.97))
-                            .clipShape(Capsule())
-
-                            if searchFocused {
-                                Button("搜索") { submitSearch() }
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                            } else {
-                                Button { path.append(AppRoute.history) } label: {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(.primary)
-                                        .frame(width: 36, height: 36)
-                                }
-                            }
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                            .padding(.leading, 8)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                        .padding(.bottom, 2)
+                        .padding(.horizontal, 8)
+                        .frame(height: 56)
 
-                        // Android 1:1 Custom Dropdown Filter Row
-                        HStack(spacing: 10) {
+                        // 1:1 Android channels() filter bar (height 56, horizontal padding 8)
+                        HStack(spacing: 0) {
                             Button {
                                 searchFocused = false
+                                dismissKeyboard()
                                 if activeDropdown != nil { activeDropdown = nil; return }
                                 activeDropdown = AnchorDropdownState(
                                     items: CatalogService.HotChannel.allCases.map { AnchorDropdownItem($0.rawValue) },
@@ -337,21 +485,22 @@ struct HomeTabView: View {
                                     if let c = CatalogService.HotChannel(rawValue: picked) { channel = c }
                                 }
                             } label: {
-                                HStack(spacing: 4) {
+                                HStack(spacing: 6) {
                                     Text(channel.rawValue)
                                         .font(.system(size: 20, weight: .bold))
-                                        .foregroundStyle(.primary)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(inkColor)
+                                    AndroidIcons.chevronDown(size: 20, color: inkColor)
                                 }
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, 8)
+                                .frame(height: 56)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
                             .trackDropdownAnchor("hot-channel", in: .named("home-root"))
 
                             Button {
                                 searchFocused = false
+                                dismissKeyboard()
                                 if activeDropdown != nil { activeDropdown = nil; return }
                                 activeDropdown = AnchorDropdownState(
                                     items: CatalogService.hotAreas.map { AnchorDropdownItem($0) },
@@ -362,23 +511,25 @@ struct HomeTabView: View {
                                     alignTrailing: false
                                 ) { picked in area = picked }
                             } label: {
-                                let active = area != "全部地区"
+                                let col = area == "全部地区" ? secondaryColor : brandBlue
                                 HStack(spacing: 3) {
                                     Text(area)
                                         .font(.system(size: 15))
-                                        .foregroundStyle(active ? brandBlue : .secondary)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(active ? brandBlue : .secondary)
+                                        .foregroundStyle(col)
+                                    AndroidIcons.chevronDown(size: 16, color: col)
                                 }
-                                .padding(.vertical, 8)
-                                .padding(.horizontal, 4)
+                                .padding(.leading, 8)
+                                .padding(.trailing, 6)
+                                .frame(height: 56)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
+                            .padding(.leading, 4)
                             .trackDropdownAnchor("hot-area", in: .named("home-root"))
 
                             Button {
                                 searchFocused = false
+                                dismissKeyboard()
                                 if activeDropdown != nil { activeDropdown = nil; return }
                                 activeDropdown = AnchorDropdownState(
                                     items: CatalogService.hotYears.map { AnchorDropdownItem($0) },
@@ -389,87 +540,108 @@ struct HomeTabView: View {
                                     alignTrailing: false
                                 ) { picked in year = picked }
                             } label: {
-                                let active = year != "全部年份"
+                                let col = year == "全部年份" ? secondaryColor : brandBlue
                                 HStack(spacing: 3) {
                                     Text(year)
                                         .font(.system(size: 15))
-                                        .foregroundStyle(active ? brandBlue : .secondary)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(active ? brandBlue : .secondary)
+                                        .foregroundStyle(col)
+                                    AndroidIcons.chevronDown(size: 16, color: col)
                                 }
-                                .padding(.vertical, 8)
-                                .padding(.horizontal, 4)
+                                .padding(.leading, 8)
+                                .padding(.trailing, 6)
+                                .frame(height: 56)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
+                            .padding(.leading, 2)
                             .trackDropdownAnchor("hot-year", in: .named("home-root"))
 
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 8)
 
                         HStack {
                             Text("豆瓣热门")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryColor)
                             Spacer()
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 6)
+                        .padding(.bottom, 8)
 
                         if loading && items.isEmpty {
                             Spacer()
-                            ProgressView("正在加载豆瓣热门片单…")
+                            VStack(spacing: 20) {
+                                ProgressView()
+                                Text("正在加载豆瓣热门片单…")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(secondaryColor)
+                            }
                             Spacer()
                         } else if !errorMsg.isEmpty && items.isEmpty {
                             Spacer()
-                            VStack(spacing: 10) {
-                                Text(errorMsg).font(.footnote).foregroundStyle(.secondary)
-                                Button("重试") { Task { await reloadHot() } }
-                                    .buttonStyle(.borderedProminent)
+                            VStack(spacing: 12) {
+                                Text("加载失败")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(inkColor)
+                                Text(errorMsg)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(secondaryColor)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 24)
+                                AndroidTextButton(title: "重试") {
+                                    Task { await reloadHot() }
+                                }
                             }
                             Spacer()
                         } else {
-                            ScrollView {
-                                LazyVGrid(columns: gridColumns, spacing: 14) {
-                                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                                        Button {
-                                            searchFocused = false
-                                            path.append(AppRoute.detail(item))
-                                        } label: {
-                                            PosterCardView(title: item)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .onAppear {
-                                            if idx >= items.count - 6 && hasMore && !loadingMore {
-                                                Task { await loadMoreHot() }
+                            ZStack(alignment: .bottom) {
+                                ScrollView {
+                                    LazyVGrid(columns: cols, spacing: 12) {
+                                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                            Button {
+                                                searchFocused = false
+                                                dismissKeyboard()
+                                                path.append(AppRoute.detail(item))
+                                            } label: {
+                                                PosterCardView(title: item)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .onAppear {
+                                                if idx >= items.count - 6 && hasMore && !loadingMore {
+                                                    Task { await loadMoreHot() }
+                                                }
                                             }
                                         }
                                     }
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 4)
+                                    .padding(.bottom, showFooter ? 36 : 8)
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.top, 4)
+                                .scrollDismissesKeyboard(.immediately)
+                                .refreshable { await reloadHot() }
 
-                                if loadingMore {
-                                    ProgressView("正在加载更多…")
-                                        .font(.caption)
-                                        .padding(.vertical, 16)
-                                } else if !hasMore && !items.isEmpty {
-                                    Text("已到底 · \(items.count) 部")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.vertical, 16)
+                                if showFooter {
+                                    Text(loadingMore ? "正在加载更多…" : (!errorMsg.isEmpty ? "加载失败 · 重试" : "已到底 · \(items.count) 部"))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(secondaryColor)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 32)
+                                        .background(Color.white.opacity(0.96))
+                                        .onTapGesture {
+                                            if !errorMsg.isEmpty {
+                                                Task { await loadMoreHot() }
+                                            }
+                                        }
                                 }
                             }
-                            .scrollDismissesKeyboard(.immediately)
-                            .refreshable { await reloadHot() }
                         }
                     }
 
-                    // Tap anywhere outside the search bar/history dropdown to blur & dismiss keyboard
+                    // Tap anywhere outside search bar / history card to blur & hide keyboard
                     if searchFocused {
                         Color.black.opacity(0.001)
-                            .padding(.top, 52)
+                            .padding(.top, 56)
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 searchFocused = false
@@ -477,43 +649,24 @@ struct HomeTabView: View {
                             }
                     }
 
-                    // Search history dropdown
+                    // 1:1 Android Search History Wrapping Chips Popup
                     if searchFocused && !library.searchHistory.isEmpty {
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack {
-                                Text("搜索历史").font(.caption.bold()).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("清空") { library.clearSearchHistory() }.font(.caption).foregroundStyle(brandBlue)
+                        SearchHistoryChipsCard(
+                            items: library.searchHistory,
+                            containerWidth: rootGeo.size.width,
+                            onSelect: { term in
+                                searchText = term
+                                submitSearch()
+                            },
+                            onRemove: { term in
+                                library.removeSearchHistory(term)
+                            },
+                            onClear: {
+                                library.clearSearchHistory()
                             }
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            Divider()
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 0) {
-                                    ForEach(library.searchHistory, id: \.self) { word in
-                                        Button {
-                                            searchText = word
-                                            submitSearch()
-                                        } label: {
-                                            HStack {
-                                                Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
-                                                Text(word).font(.subheadline).foregroundStyle(.primary)
-                                                Spacer()
-                                            }
-                                            .padding(.horizontal, 16).padding(.vertical, 11)
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        Divider().padding(.leading, 16)
-                                    }
-                                }
-                            }
-                            .frame(maxHeight: 240)
-                        }
-                        .background(Color(.systemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 52)
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.top, 56)
                     }
 
                     if let dd = activeDropdown {
@@ -525,17 +678,29 @@ struct HomeTabView: View {
                 .coordinateSpace(name: "home-root")
                 .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
             }
-            .background(Color(.systemBackground))
+            .background(Color.white)
             .navigationBarHidden(true)
             .appDestinations()
+        }
+        .onChange(of: resetToken) { _ in
+            searchFocused = false
+            searchText = ""
+            if !path.isEmpty { path = NavigationPath() }
         }
         .task(id: filterKey) { await reloadHot() }
     }
 
     private func submitSearch() {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        var q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty && searchHint != "搜索电影、电视剧" {
+            q = searchHint
+        }
+        guard !q.isEmpty else {
+            searchFocused = true
+            return
+        }
         searchFocused = false
+        dismissKeyboard()
         library.addSearchHistory(q)
         searchText = ""
         path.append(AppRoute.posterSearch(q))
@@ -562,6 +727,7 @@ struct HomeTabView: View {
     private func loadMoreHot() async {
         guard !loadingMore && hasMore else { return }
         loadingMore = true
+        errorMsg = ""
         do {
             let page = try await CatalogService.shared.fetchDoubanHot(channel: channel, area: area, year: year, start: nextStart)
             await MainActor.run {
@@ -576,12 +742,12 @@ struct HomeTabView: View {
                 loadingMore = false
             }
         } catch {
-            await MainActor.run { loadingMore = false }
+            await MainActor.run { errorMsg = error.localizedDescription; loadingMore = false }
         }
     }
 }
 
-// MARK: - 2. Catalog Detail Screen (Android 1:1)
+// MARK: - 2. Catalog Detail Screen (Exact Android showCatalogDetail — No Top Header)
 
 struct CatalogDetailScreen: View {
     let item: MediaTitle
@@ -596,81 +762,86 @@ struct CatalogDetailScreen: View {
     private var displayActors: String { !actors.isEmpty ? actors : item.actors }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SubPageHeader("影视详情")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 18) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 20) {
                     RemotePosterImage(urlString: item.cover, titleName: item.name)
                         .frame(width: 116, height: 168)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(item.name)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(inkColor)
+                            .padding(.top, 4)
 
                         if !item.note.isEmpty {
                             Text(item.note)
                                 .font(.system(size: 14))
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 2)
+                                .foregroundStyle(secondaryColor)
+                                .padding(.top, 10)
                         }
 
                         if !displayCountries.isEmpty {
                             Text("制片国家/地区：\(displayCountries)")
                                 .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryColor)
+                                .padding(.top, 8)
                         }
 
                         if !displayActors.isEmpty {
                             Text("主演：\(displayActors)")
                                 .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryColor)
                                 .lineLimit(3)
+                                .padding(.top, 4)
                         }
                     }
                     Spacer(minLength: 0)
                 }
 
-                // Primary blue pill CTA: 开始播放
+                // Primary blue capsule CTA: 开始播放 (height 52, radius 24, 14pt white)
                 NavigationLink(value: AppRoute.aggregateSearch(item.name)) {
                     Text("开始播放")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 14))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
+                        .frame(height: 52)
                         .background(brandBlue)
-                        .clipShape(Capsule())
+                        .clipShape(RoundedRectangle(cornerRadius: 24))
                 }
-                .padding(.top, 18)
+                .buttonStyle(.plain)
+                .padding(.top, 16)
 
-                // Clean text button: 加入收藏 / 取消收藏 (matches Android)
+                // Clean text button: 加入收藏 / 取消收藏 (height 52, 14pt BLUE, centered like Android Button)
                 Button {
                     library.toggleFavorite(item)
                 } label: {
-                    let saved = library.isFavorite(item)
-                    Text(saved ? "取消收藏" : "加入收藏")
-                        .font(.system(size: 16, weight: .medium))
+                    Text(library.isFavorite(item) ? "取消收藏" : "加入收藏")
+                        .font(.system(size: 14))
                         .foregroundStyle(brandBlue)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(height: 52)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
                 Text("简介")
                     .font(.system(size: 18, weight: .bold))
-                    .padding(.top, 16)
+                    .foregroundStyle(inkColor)
+                    .padding(.top, 20)
                     .padding(.bottom, 8)
 
                 Text(displayIntro.isEmpty ? (loadingMeta ? "正在读取简介…" : "暂无简介") : displayIntro)
                     .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryColor)
                     .lineSpacing(4)
             }
-            .padding(20)
-            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
         .task {
             let doubanId = item.key.hasPrefix("douban:") ? String(item.key.dropFirst(7)) : item.remoteId
@@ -682,12 +853,15 @@ struct CatalogDetailScreen: View {
                 if !meta.countries.isEmpty { countries = meta.countries }
                 if !meta.actors.isEmpty { actors = meta.actors }
                 loadingMeta = false
+                if !meta.intro.isEmpty, library.isFavorite(item) {
+                    // Keep saved favorite synopsis fresh
+                }
             }
         }
     }
 }
 
-// MARK: - 3. Poster Search Screen (Android 1:1)
+// MARK: - 3. Poster Search Screen (Exact Android renderPosters — No Top Header)
 
 struct PosterSearchScreen: View {
     let initialQuery: String
@@ -700,66 +874,65 @@ struct PosterSearchScreen: View {
     @State private var showEditAlert = false
     @State private var editDraft = ""
 
-    private let gridColumns = [GridItem(.adaptive(minimum: 106, maximum: 170), spacing: 12)]
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SubPageHeader("搜索结果")
-            // Android 1:1 header: Bold keyword + "修改搜索词" button
-            HStack(alignment: .center) {
-                Text(query)
-                    .font(.system(size: 21, weight: .bold))
-                    .lineLimit(2)
-                    .foregroundStyle(.primary)
-                Spacer()
-                Button("修改搜索词") {
-                    editDraft = query
-                    showEditAlert = true
-                }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(brandBlue)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
+        GeometryReader { geo in
+            let cols = androidPosterGridColumns(width: geo.size.width)
 
-            Text(progressText)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
-
-            if posters.isEmpty && pending > 0 {
-                Spacer()
-                HStack { Spacer(); ProgressView(); Spacer() }
-                Spacer()
-            } else if posters.isEmpty {
-                Button("重试") { startPosterSearch(query) }
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(brandBlue)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: gridColumns, spacing: 14) {
-                        ForEach(posters) { item in
-                            NavigationLink(value: AppRoute.detail(item)) {
-                                PosterCardView(title: item)
-                            }
-                            .buttonStyle(.plain)
-                        }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center) {
+                    Text(query)
+                        .font(.system(size: 21, weight: .bold))
+                        .lineLimit(2)
+                        .foregroundStyle(inkColor)
+                    Spacer()
+                    AndroidTextButton(title: "修改搜索词", height: 48) {
+                        editDraft = query
+                        showEditAlert = true
                     }
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 8)
+
+                Text(progressText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(secondaryColor)
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 20)
+                    .padding(.bottom, 8)
+
+                if posters.isEmpty && pending == 0 {
+                    Button {
+                        startPosterSearch(query)
+                    } label: {
+                        Text("重试")
+                            .font(.system(size: 14))
+                            .foregroundStyle(brandBlue)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: cols, spacing: 12) {
+                            ForEach(posters) { item in
+                                NavigationLink(value: AppRoute.detail(item)) {
+                                    PosterCardView(title: item)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 20)
+                    }
                 }
             }
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
         .alert("修改搜索词", isPresented: $showEditAlert) {
-            TextField("输入片名", text: $editDraft)
+            TextField("搜索片名", text: $editDraft)
             Button("取消", role: .cancel) {}
             Button("搜索") {
                 let q = editDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -808,10 +981,12 @@ struct PosterSearchScreen: View {
                     if Task.isCancelled { return }
                     for item in batch {
                         let k = TextFormat.titleKey(item.name)
-                        guard !k.isEmpty else { continue }
+                        guard !k.isEmpty, k.contains(matchKey) else { continue }
                         if var existing = byKey[k] {
                             if existing.cover.isEmpty && !item.cover.isEmpty { existing.cover = item.cover }
                             if existing.summary.isEmpty && !item.summary.isEmpty { existing.summary = item.summary }
+                            if existing.countries.isEmpty && !item.countries.isEmpty { existing.countries = item.countries }
+                            if existing.actors.isEmpty && !item.actors.isEmpty { existing.actors = item.actors }
                             byKey[k] = existing
                         } else {
                             var clean = item
@@ -837,7 +1012,7 @@ struct PosterSearchScreen: View {
     }
 }
 
-// MARK: - 4. Aggregate Source Search Screen (Android 1:1 Clean Rows + More Menu + Stop Count)
+// MARK: - 4. Aggregate Source Search Screen (Exact Android renderAggregate — No Top Header)
 
 struct AggregateSearchScreen: View {
     let initialQuery: String
@@ -845,6 +1020,8 @@ struct AggregateSearchScreen: View {
     @State private var query = ""
     @State private var buckets: [SourceSearchBucket] = []
     @State private var searching = false
+    @State private var paused = false
+    @State private var selectedSingleApi: String = "" // "" = all enabled sources
     @State private var searchTask: Task<Void, Never>?
     @State private var activePlayer: PlayerLaunch?
     @State private var showEditAlert = false
@@ -852,160 +1029,229 @@ struct AggregateSearchScreen: View {
     @State private var errorAlertTitle = ""
     @State private var errorAlertMsg = ""
     @State private var showErrorAlert = false
+    @State private var anchorFrames: [String: CGRect] = [:]
+    @State private var activeDropdown: AnchorDropdownState?
 
     private var passedCount: Int { buckets.filter(\.verified).count }
-    private var doneCount: Int { buckets.filter { $0.status != "检索中" && $0.status != "检测首集" && $0.status != "等待中" }.count }
+    private var doneCount: Int { buckets.filter { $0.status != "搜索中" && $0.status != "检测首集" && $0.status != "等待中" && $0.status != "待继续" }.count }
+
+    private var scopeLabel: String {
+        if !selectedSingleApi.isEmpty, let s = library.sources.first(where: { $0.api == selectedSingleApi }) {
+            return s.name
+        }
+        return "已启用 \(library.sources.filter(\.enabled).count) 个片源"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SubPageHeader("播放来源")
-            Text("已启用 \(library.sources.filter(\.enabled).count) 个片源")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-
-            Text("搜索进度 \(doneCount)/\(buckets.count) · \(searching ? "检索中" : "检索完成")\n\(passedCount) 个来源首集通过")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
-                .padding(.top, 4)
-
-            Button {
-                if searching {
-                    searchTask?.cancel()
-                    searching = false
-                } else {
-                    editDraft = query
-                    showEditAlert = true
-                }
-            } label: {
-                Text(searching ? "停止搜索" : "修改搜索词")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(brandBlue)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-            }
-
-            ScrollView {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("播放来源")
-                        .font(.system(size: 23, weight: .bold))
-                        .padding(.top, 6)
-                    Text(query)
+                    // 1:1 Android sourceBar (height 48, left 16, right 8)
+                    HStack {
+                        Text(scopeLabel)
+                            .font(.system(size: 13))
+                            .foregroundStyle(secondaryColor)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            if activeDropdown != nil { activeDropdown = nil; return }
+                            var opts = [AnchorDropdownItem(id: "", label: "全部已启用片源")]
+                            opts.append(contentsOf: library.sources.map { AnchorDropdownItem(id: $0.api, label: $0.name) })
+                            activeDropdown = AnchorDropdownState(
+                                items: opts,
+                                selectedId: selectedSingleApi,
+                                anchorFrame: anchorFrames["scope-btn"] ?? .zero,
+                                minWidth: 184,
+                                maxHeight: 344,
+                                alignTrailing: true
+                            ) { picked in
+                                selectedSingleApi = picked
+                                startSearch(query)
+                            }
+                        } label: {
+                            Text("搜索范围")
+                                .font(.system(size: 14))
+                                .foregroundStyle(brandBlue)
+                                .padding(.horizontal, 8)
+                                .frame(height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                        .trackDropdownAnchor("scope-btn", in: .named("agg-root"))
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 8)
+
+                    let stateStr = searching ? "检索中" : (paused ? "已暂停" : "检索完成")
+                    Text("搜索进度 \(doneCount)/\(buckets.count) · \(stateStr)\n\(passedCount) 个来源首集通过")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 4)
-                        .padding(.bottom, 10)
+                        .foregroundStyle(secondaryColor)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 4)
 
-                    LazyVStack(spacing: 10) {
-                        ForEach(buckets.indices, id: \.self) { idx in
-                            let b = buckets[idx]
-                            VStack(spacing: 0) {
-                                Button {
-                                    if !b.items.isEmpty {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            buckets[idx].expanded.toggle()
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(b.source.name)
-                                                .font(.system(size: 16, weight: .semibold))
-                                                .foregroundStyle(.primary)
-                                            Text(b.speedText.isEmpty ? b.status : "\(b.status) · \(b.speedText)")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(b.verified ? brandBlue : (b.error.isEmpty ? .secondary : Color(red: 0.71, green: 0.14, blue: 0.09)))
-                                        }
-                                        Spacer()
-                                        if !b.items.isEmpty {
-                                            Image(systemName: b.expanded ? "chevron.up" : "chevron.down")
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("重新搜索") { retrySingle(b.source) }
-                                    if !b.error.isEmpty {
-                                        Button("错误详情") {
-                                            errorAlertTitle = b.source.name
-                                            errorAlertMsg = b.error
-                                            showErrorAlert = true
-                                        }
-                                    }
-                                }
+                    Button {
+                        if searching {
+                            stopSearch()
+                        } else if paused {
+                            continueSearch()
+                        } else {
+                            editDraft = query
+                            showEditAlert = true
+                        }
+                    } label: {
+                        Text(searching ? "停止搜索" : (paused ? "继续搜索" : "修改搜索词"))
+                            .font(.system(size: 14))
+                            .foregroundStyle(brandBlue)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
-                                if b.expanded && !b.items.isEmpty {
-                                    Divider().padding(.horizontal, 14)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("播放来源")
+                                .font(.system(size: 23, weight: .bold))
+                                .foregroundStyle(inkColor)
+                            Text(query)
+                                .font(.system(size: 13))
+                                .foregroundStyle(secondaryColor)
+                                .lineLimit(2)
+                                .padding(.top, 4)
+                                .padding(.bottom, 8)
+
+                            LazyVStack(spacing: 10) {
+                                ForEach(buckets.indices, id: \.self) { idx in
+                                    let b = buckets[idx]
                                     VStack(spacing: 0) {
-                                        ForEach(b.items) { item in
-                                            Button {
-                                                let wk = TextFormat.titleKey(item.name)
-                                                let rec = library.history.first { TextFormat.titleKey($0.title.name) == wk }
-                                                activePlayer = PlayerLaunch(
-                                                    title: item,
-                                                    source: b.source,
-                                                    initialLines: [],
-                                                    initialLineIndex: 0,
-                                                    initialEpisodeIndex: 0,
-                                                    startSeconds: rec?.seconds ?? 0,
-                                                    isOffline: false,
-                                                    resumeEpisodeName: rec?.episodeName ?? "",
-                                                    resumeLineName: rec?.lineName ?? ""
-                                                )
-                                            } label: {
-                                                HStack(spacing: 12) {
-                                                    RemotePosterImage(urlString: item.cover, titleName: item.name)
-                                                        .frame(width: 46, height: 62)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                                    VStack(alignment: .leading, spacing: 4) {
-                                                        Text(item.name)
-                                                            .font(.system(size: 15, weight: .medium))
-                                                            .foregroundStyle(.primary)
-                                                            .lineLimit(1)
-                                                        if !item.note.isEmpty {
-                                                            Text(item.note)
-                                                                .font(.system(size: 13))
-                                                                .foregroundStyle(.secondary)
-                                                                .lineLimit(1)
-                                                        }
-                                                    }
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                buckets[idx].expanded.toggle()
+                                            }
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                VStack(alignment: .leading, spacing: 3) {
+                                                    Text(b.source.name)
+                                                        .font(.system(size: 16, weight: .bold))
+                                                        .foregroundStyle(inkColor)
+                                                        .lineLimit(2)
+                                                    Text(b.speedText.isEmpty ? b.status : "\(b.status) · \(b.speedText)")
+                                                        .font(.system(size: 13))
+                                                        .foregroundStyle(b.verified ? brandBlue : (b.status.contains("失败") ? errorRedColor : secondaryColor))
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer()
+                                                AndroidIcons.expandChevron(isOpen: b.expanded)
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 12)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button("重新搜索") { retrySingle(b.source) }
+                                            if !b.error.isEmpty {
+                                                Button("错误详情") {
+                                                    errorAlertTitle = b.source.name
+                                                    errorAlertMsg = b.error
+                                                    showErrorAlert = true
+                                                }
+                                            }
+                                        }
+
+                                        if b.expanded {
+                                            if b.items.isEmpty {
+                                                HStack {
+                                                    Text("暂无结果")
+                                                        .font(.system(size: 13))
+                                                        .foregroundStyle(secondaryColor)
                                                     Spacer()
-                                                    Image(systemName: "play.circle.fill")
-                                                        .font(.system(size: 26))
-                                                        .foregroundStyle(brandBlue)
                                                 }
                                                 .padding(.horizontal, 14)
-                                                .padding(.vertical, 10)
-                                                .contentShape(Rectangle())
+                                                .padding(.bottom, 12)
+                                            } else {
+                                                Rectangle()
+                                                    .fill(borderStrokeColor)
+                                                    .frame(height: 1)
+                                                    .padding(.horizontal, 14)
+
+                                                VStack(spacing: 0) {
+                                                    ForEach(b.items) { item in
+                                                        Button {
+                                                            let wk = TextFormat.titleKey(item.name)
+                                                            let rec = library.history.first { TextFormat.titleKey($0.title.name) == wk }
+                                                            activePlayer = PlayerLaunch(
+                                                                title: item,
+                                                                source: b.source,
+                                                                initialLines: [],
+                                                                initialLineIndex: 0,
+                                                                initialEpisodeIndex: 0,
+                                                                startSeconds: rec?.seconds ?? 0,
+                                                                isOffline: false,
+                                                                resumeEpisodeName: rec?.episodeName ?? "",
+                                                                resumeLineName: rec?.lineName ?? ""
+                                                            )
+                                                        } label: {
+                                                            HStack(spacing: 0) {
+                                                                RemotePosterImage(urlString: item.cover, titleName: item.name)
+                                                                    .frame(width: 46, height: 62)
+                                                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                                                                VStack(alignment: .leading, spacing: 4) {
+                                                                    Text(item.name)
+                                                                        .font(.system(size: 15, weight: .bold))
+                                                                        .foregroundStyle(inkColor)
+                                                                        .lineLimit(1)
+                                                                    if !item.note.isEmpty {
+                                                                        Text(item.note)
+                                                                            .font(.system(size: 13))
+                                                                            .foregroundStyle(secondaryColor)
+                                                                            .lineLimit(1)
+                                                                    }
+                                                                }
+                                                                .padding(.leading, 12)
+                                                                .padding(.trailing, 10)
+
+                                                                Spacer(minLength: 0)
+                                                                AndroidIcons.playCircle(size: 28)
+                                                            }
+                                                            .padding(.horizontal, 14)
+                                                            .padding(.vertical, 10)
+                                                            .contentShape(Rectangle())
+                                                        }
+                                                        .buttonStyle(.plain)
+                                                    }
+                                                }
                                             }
-                                            .buttonStyle(.plain)
                                         }
                                     }
+                                    .background(cardSurfaceColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
                                 }
                             }
-                            .background(Color(red: 0.96, green: 0.97, blue: 0.98))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 24)
+
+                if let dd = activeDropdown {
+                    AnchorDropdownOverlay(state: dd, containerSize: geo.size) {
+                        activeDropdown = nil
+                    }
+                }
             }
+            .coordinateSpace(name: "agg-root")
+            .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
             PlayerScreen(launch: launch)
         }
         .alert("修改搜索词", isPresented: $showEditAlert) {
-            TextField("输入片名", text: $editDraft)
+            TextField("搜索片名", text: $editDraft)
             Button("取消", role: .cancel) {}
             Button("搜索") {
                 let q = editDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1030,38 +1276,79 @@ struct AggregateSearchScreen: View {
         let keyword = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
         searchTask?.cancel()
-        let enabled = library.sources.filter(\.enabled)
-        let stopGoal = library.searchStopCount
-        buckets = enabled.map { SourceSearchBucket(source: $0, status: "检索中") }
-        searching = true
+        let activeSources: [VideoSource]
+        if !selectedSingleApi.isEmpty, let one = library.sources.first(where: { $0.api == selectedSingleApi }) {
+            activeSources = [one]
+        } else {
+            activeSources = library.sources.filter(\.enabled)
+        }
+        buckets = activeSources.map { SourceSearchBucket(source: $0, status: "等待中") }
+        paused = false
+        runPendingBatch()
+    }
 
+    private func stopSearch() {
+        searchTask?.cancel()
+        searching = false
+        var anyLeft = false
+        for i in buckets.indices {
+            if buckets[i].status == "搜索中" || buckets[i].status == "检测首集" || buckets[i].status == "等待中" {
+                buckets[i].status = buckets[i].verified ? "首集通过" : "待继续"
+                if !buckets[i].verified { anyLeft = true }
+            }
+        }
+        paused = anyLeft
+        sortBuckets()
+    }
+
+    private func continueSearch() {
+        paused = false
+        runPendingBatch()
+    }
+
+    private func runPendingBatch() {
+        let batchSize = library.searchStopCount
+        let startPassed = passedCount
+        let stopGoal = batchSize <= 0 ? 0 : (startPassed + batchSize)
+        let pendingSources = buckets.filter { $0.status == "等待中" || $0.status == "待继续" }.map(\.source)
+        guard !pendingSources.isEmpty else {
+            searching = false
+            return
+        }
+        searching = true
+        let keyword = query
         searchTask = Task {
             await withTaskGroup(of: Void.self) { group in
-                for src in enabled {
+                for src in pendingSources {
                     group.addTask {
                         await runOneSource(src, keyword: keyword, stopGoal: stopGoal)
                     }
                 }
             }
             await MainActor.run {
-                buckets.sort { a, b in
-                    if a.verified != b.verified { return a.verified }
-                    if a.items.isEmpty != b.items.isEmpty { return !a.items.isEmpty }
-                    return a.source.name < b.source.name
-                }
                 searching = false
+                sortBuckets()
             }
+        }
+    }
+
+    private func sortBuckets() {
+        buckets.sort { a, b in
+            if a.verified != b.verified { return a.verified }
+            if a.items.isEmpty != b.items.isEmpty { return !a.items.isEmpty }
+            return false
         }
     }
 
     private func retrySingle(_ src: VideoSource) {
         Task {
-            await updateBucket(src.id) { b in b.status = "检索中"; b.speedText = ""; b.error = ""; b.verified = false; b.items = [] }
+            await updateBucket(src.id) { b in b.status = "搜索中"; b.speedText = ""; b.error = ""; b.verified = false; b.items = [] }
             await runOneSource(src, keyword: query, stopGoal: 0)
         }
     }
 
     private func runOneSource(_ src: VideoSource, keyword: String, stopGoal: Int) async {
+        await updateBucket(src.id) { $0.status = "搜索中" }
         do {
             let found = try await CatalogService.shared.search(source: src, keyword: keyword)
             if Task.isCancelled { return }
@@ -1084,10 +1371,7 @@ struct AggregateSearchScreen: View {
             if stopGoal > 0 {
                 let reached = await MainActor.run { buckets.filter(\.verified).count >= stopGoal }
                 if reached {
-                    await MainActor.run {
-                        searchTask?.cancel()
-                        searching = false
-                    }
+                    await MainActor.run { stopSearch() }
                 }
             }
         } catch {
@@ -1107,107 +1391,112 @@ struct AggregateSearchScreen: View {
     }
 }
 
-// MARK: - 5. Favorites Tab (Android 1:1)
+// MARK: - 5. Favorites Tab ("收藏" — Exact Android followCloudBar + 3/5-col Grid)
 
 struct FavoritesTabView: View {
+    let resetToken: UUID
     @EnvironmentObject var library: LibraryStore
     @State private var path = NavigationPath()
     @State private var syncing = false
     @State private var activePlayer: PlayerLaunch?
     @State private var showDavSheet = false
 
-    private let gridColumns = [GridItem(.adaptive(minimum: 106, maximum: 170), spacing: 12)]
-
     private var visibleDavStatus: String {
         let s = library.davStatus.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s == "已开启" { return "" }
+        if s == "已开启" || s == "同步成功" { return "" }
         return s
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                // Match Android followCloudBar: no "收藏" header, no "已开启", consistent sync button
-                HStack(spacing: 8) {
-                    Text(visibleDavStatus)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button {
-                        if library.davConfig.enabled {
-                            Task { await syncNow() }
-                        } else {
-                            showDavSheet = true
+            GeometryReader { geo in
+                let cols = androidPosterGridColumns(width: geo.size.width)
+
+                VStack(spacing: 0) {
+                    // 1:1 Android followCloudBar (left 16, right 12, top 6, bottom 4, ic_sync 18dp + "同步" 14pt BLUE)
+                    HStack(spacing: 0) {
+                        Text(syncing ? "正在加载云端数据…" : visibleDavStatus)
+                            .font(.system(size: 13))
+                            .foregroundStyle(secondaryColor)
+                            .lineLimit(1)
+                            .padding(.trailing, 8)
+                        Spacer(minLength: 0)
+                        Button {
+                            if library.davConfig.enabled && !library.davConfig.url.isEmpty {
+                                Task { await syncNow() }
+                            } else {
+                                showDavSheet = true
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                AndroidIcons.syncArrows(size: 18, color: brandBlue)
+                                Text("同步")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(brandBlue)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 46)
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 15, weight: .medium))
-                            Text(syncing ? "同步中" : "同步")
-                                .font(.system(size: 14, weight: .medium))
-                        }
-                        .foregroundStyle(brandBlue)
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
+                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                        .disabled(syncing)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(syncing)
-                }
-                .padding(.leading, 16)
-                .padding(.trailing, 8)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
 
-                if library.favorites.isEmpty {
-                    Spacer()
-                    Text("暂无收藏")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: gridColumns, spacing: 14) {
-                            ForEach(library.favorites) { item in
-                                ZStack(alignment: .topTrailing) {
-                                    Button {
-                                        openFavorite(item)
-                                    } label: {
-                                        PosterCardView(
-                                            title: item,
-                                            subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
-                                            marqueeSubtitle: true
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
+                    if library.favorites.isEmpty {
+                        Spacer()
+                        Text("暂无收藏")
+                            .font(.system(size: 16))
+                            .foregroundStyle(secondaryColor)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVGrid(columns: cols, spacing: 12) {
+                                ForEach(library.favorites) { item in
+                                    ZStack(alignment: .topTrailing) {
+                                        Button {
+                                            openFavorite(item)
+                                        } label: {
+                                            PosterCardView(
+                                                title: item,
+                                                subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
+                                                marqueeSubtitle: true
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
 
-                                    Button {
-                                        library.toggleFavorite(item)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 24, height: 24)
-                                            .background(Color.white.opacity(0.9))
-                                            .clipShape(Circle())
+                                        Button {
+                                            library.toggleFavorite(item)
+                                        } label: {
+                                            AndroidIcons.unfollowX()
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(5)
                                     }
-                                    .padding(5)
                                 }
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                            .padding(.bottom, 24)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
                     }
                 }
             }
-            .background(Color(.systemBackground))
+            .background(Color.white)
             .navigationBarHidden(true)
             .sheet(isPresented: $showDavSheet) { WebDavSettingsSheet() }
             .fullScreenCover(item: $activePlayer) { launch in
-                PlayerScreen(launch: launch)
+                PlayerScreen(launch: launch) { workName in
+                    path.append(AppRoute.aggregateSearch(workName))
+                }
             }
             .appDestinations()
+        }
+        .onChange(of: resetToken) { _ in
+            if !path.isEmpty { path = NavigationPath() }
         }
     }
 
@@ -1239,7 +1528,7 @@ struct FavoritesTabView: View {
     private func watchSummary(for item: MediaTitle) -> String? {
         let wk = TextFormat.titleKey(item.name)
         guard let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }) else { return nil }
-        return "\(rec.episodeName) · 看到 \(TextFormat.clock(rec.seconds))"
+        return (rec.episodeName.isEmpty ? "" : "\(rec.episodeName) · ") + "看到 \(TextFormat.clock(rec.seconds))"
     }
 
     private func syncNow() async {
@@ -1248,7 +1537,7 @@ struct FavoritesTabView: View {
             let res = try await CatalogService.shared.syncWebDav(config: library.davConfig, favorites: library.favorites, history: library.history)
             await MainActor.run {
                 library.applySync(favorites: res.favorites, history: res.history)
-                library.davStatus = "同步成功"
+                library.davStatus = ""
                 syncing = false
             }
         } catch {
@@ -1257,14 +1546,22 @@ struct FavoritesTabView: View {
     }
 }
 
-// MARK: - 6. Profile Tab (Android 1:1 Clean Minimal Style)
+// MARK: - 6. Profile Tab ("我的" — Exact Android profile(): 16pt BLUE text + 1:1 Vector Icons)
 
 struct ProfileTabView: View {
+    let resetToken: UUID
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var downloader: DownloadEngine
     @State private var path = NavigationPath()
     @State private var showDavSheet = false
     @State private var syncing = false
+
+    private var visibleDavStatus: String {
+        if syncing { return "正在加载云端数据…" }
+        let s = library.davStatus.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s == "已开启" || s == "同步成功" { return "" }
+        return s
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -1272,100 +1569,80 @@ struct ProfileTabView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("coachpotato")
                         .font(.system(size: 24, weight: .bold))
-                        .padding(.top, 20)
-                    Text("1.0.0")
+                        .foregroundStyle(inkColor)
+                    Text("0.5.46")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryColor)
                         .padding(.top, 4)
-                        .padding(.bottom, 22)
+                        .padding(.bottom, 24)
 
                     NavigationLink(value: AppRoute.history) {
-                        profileRow(icon: "clock.arrow.circlepath", title: "观看历史")
+                        profileRowLabel(title: "观看历史") {
+                            AndroidIcons.history(size: 22, color: brandBlue)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
                     NavigationLink(value: AppRoute.downloads) {
                         let cnt = downloader.tasks.count
-                        profileRow(icon: "arrow.down.to.line", title: cnt > 0 ? "离线下载 (\(cnt))" : "离线下载")
+                        profileRowLabel(title: cnt > 0 ? "离线下载 (\(cnt))" : "离线下载") {
+                            AndroidIcons.download(size: 22, color: brandBlue)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
                     NavigationLink(value: AppRoute.sources) {
-                        profileRow(icon: "server.rack", title: "片源管理")
-                    }
-                    .buttonStyle(.plain)
-
-                    Button { showDavSheet = true } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "icloud")
-                                .font(.system(size: 20))
-                                .foregroundStyle(brandBlue)
-                                .frame(width: 24)
-                            Text("WebDAV 同步")
-                                .font(.system(size: 16))
-                                .foregroundStyle(.primary)
-                            Spacer()
+                        profileRowLabel(title: "片源管理") {
+                            AndroidIcons.mediaSources(size: 22, color: brandBlue)
                         }
-                        .frame(height: 54)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
-                    let statusText = syncing ? "正在同步…" : (library.davStatus == "已开启" ? "" : library.davStatus)
-                    if !statusText.isEmpty {
-                        Button {
-                            if library.davConfig.enabled { Task { await runSync() } }
-                            else { showDavSheet = true }
-                        } label: {
-                            Text(statusText)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 36)
+                    Button {
+                        showDavSheet = true
+                    } label: {
+                        profileRowLabel(title: "WebDAV 同步") {
+                            AndroidIcons.cloudSync(size: 22, color: brandBlue)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(syncing)
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                    if !visibleDavStatus.isEmpty {
+                        Text(visibleDavStatus)
+                            .font(.system(size: 13))
+                            .foregroundStyle(secondaryColor)
+                            .padding(.leading, 14)
                     }
                 }
                 .padding(.horizontal, 20)
+                .padding(.top, 24)
+                .padding(.bottom, 16)
             }
-            .background(Color(.systemBackground))
+            .background(Color.white)
             .navigationBarHidden(true)
             .sheet(isPresented: $showDavSheet) { WebDavSettingsSheet() }
             .appDestinations()
         }
+        .onChange(of: resetToken) { _ in
+            if !path.isEmpty { path = NavigationPath() }
+        }
     }
 
-    private func profileRow(icon: String, title: String) -> some View {
+    private func profileRowLabel<Icon: View>(title: String, @ViewBuilder icon: () -> Icon) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 20))
-                .foregroundStyle(brandBlue)
-                .frame(width: 24)
+            icon()
             Text(title)
                 .font(.system(size: 16))
-                .foregroundStyle(.primary)
+                .foregroundStyle(brandBlue)
             Spacer()
         }
-        .frame(height: 54)
+        .padding(.horizontal, 8)
+        .frame(height: 56)
         .contentShape(Rectangle())
-    }
-
-    private func runSync() async {
-        syncing = true
-        do {
-            let res = try await CatalogService.shared.syncWebDav(config: library.davConfig, favorites: library.favorites, history: library.history)
-            await MainActor.run {
-                library.applySync(favorites: res.favorites, history: res.history)
-                library.davStatus = "同步成功"
-                syncing = false
-            }
-        } catch {
-            await MainActor.run { library.davStatus = error.localizedDescription; syncing = false }
-        }
     }
 }
 
-// MARK: - Downloads, History, Sources (Android 1:1)
+// MARK: - 7. Downloads Manage View (Exact Android downloads() + refreshDownloads())
 
 struct DownloadsManageView: View {
     @EnvironmentObject var downloader: DownloadEngine
@@ -1374,64 +1651,117 @@ struct DownloadsManageView: View {
     var body: some View {
         VStack(spacing: 0) {
             SubPageHeader("离线下载")
-            if downloader.tasks.isEmpty {
-                Spacer()
-                VStack(spacing: 10) {
-                    Text("暂无离线下载任务，可在播放页点击“下载”缓存单集或批量选集。")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                }
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(downloader.tasks) { t in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("\(t.titleName) · \(t.episodeName)")
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text(statusLine(t))
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(t.status == "failed" ? Color(red: 0.71, green: 0.14, blue: 0.09) : .secondary)
 
-                                if t.status == "downloading" || t.status == "queued" {
-                                    ProgressView(value: min(100, max(0, t.progress)), total: 100)
-                                        .tint(brandBlue)
-                                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if downloader.tasks.isEmpty {
+                        Text("暂无离线下载任务，可在播放页点击“下载”缓存单集或批量选集。")
+                            .font(.system(size: 14))
+                            .foregroundStyle(secondaryColor)
+                            .padding(.vertical, 16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        LazyVStack(spacing: 10) {
+                            ForEach(downloader.tasks) { t in
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text("\(t.titleName) · \(t.episodeName)")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundStyle(inkColor)
 
-                                HStack(spacing: 8) {
-                                    if t.status == "done" {
-                                        Button("离线播放") { openTask(t, isLive: false) }
-                                            .buttonStyle(.borderedProminent)
-                                    } else if t.status == "downloading" {
-                                        Button("边下边播") { openTask(t, isLive: true) }
-                                            .buttonStyle(.borderedProminent)
-                                        Button("取消") { downloader.cancel(t.id) }
-                                            .buttonStyle(.bordered)
-                                    } else if t.status == "queued" {
-                                        Button("取消") { downloader.cancel(t.id) }
-                                            .buttonStyle(.bordered)
-                                    } else {
-                                        Button("重试") { downloader.retry(t.id) }
-                                            .buttonStyle(.borderedProminent)
+                                    Text(statusLine(t))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(t.status == "failed" ? errorRedColor : secondaryColor)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, 6)
+
+                                    if t.status == "downloading" || t.status == "queued" {
+                                        ProgressView(value: min(100, max(0, t.progress)), total: 100)
+                                            .tint(brandBlue)
+                                            .padding(.bottom, 8)
                                     }
-                                    Spacer()
-                                    Button("删除", role: .destructive) { downloader.remove(t.id, deleteFile: true) }
-                                        .buttonStyle(.bordered)
+
+                                    // Exact Android button row (40pt height, 8pt radius, BLUE fill for primary, BLUE text for secondary)
+                                    HStack(spacing: 8) {
+                                        if t.status == "done" {
+                                            Button {
+                                                openTask(t, isLive: false)
+                                            } label: {
+                                                Text("离线播放")
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(.white)
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: 40)
+                                                    .background(brandBlue)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            }
+                                            .buttonStyle(.plain)
+                                        } else if t.status == "downloading" || t.status == "queued" {
+                                            if t.status == "downloading" {
+                                                Button {
+                                                    openTask(t, isLive: true)
+                                                } label: {
+                                                    Text("边下边播")
+                                                        .font(.system(size: 14))
+                                                        .foregroundStyle(.white)
+                                                        .frame(maxWidth: .infinity)
+                                                        .frame(height: 40)
+                                                        .background(brandBlue)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            Button {
+                                                downloader.cancel(t.id)
+                                            } label: {
+                                                Text("取消")
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(brandBlue)
+                                                    .frame(width: t.status == "downloading" ? 72 : nil)
+                                                    .frame(maxWidth: t.status == "downloading" ? nil : .infinity)
+                                                    .frame(height: 40)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                                        } else {
+                                            Button {
+                                                downloader.retry(t.id)
+                                            } label: {
+                                                Text("重试")
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(brandBlue)
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: 40)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                                        }
+
+                                        Button {
+                                            downloader.remove(t.id, deleteFile: true)
+                                        } label: {
+                                            Text("删除")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(brandBlue)
+                                                .frame(width: 72, height: 40)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                                    }
                                 }
-                                .font(.system(size: 13))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(cardSurfaceColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
-                            .padding(14)
-                            .background(Color(red: 0.96, green: 0.97, blue: 0.98))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                     }
-                    .padding(16)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
             PlayerScreen(launch: launch)
@@ -1466,7 +1796,7 @@ struct DownloadsManageView: View {
             summary: "",
             sourceName: isLive ? "边下边播" : "本地离线"
         )
-        let line = MediaLine(name: isLive ? "本地缓存流" : "本地离线", episodes: [ep])
+        let line = MediaLine(name: isLive ? "本地缓存流" : "本地文件", episodes: [ep])
         activePlayer = PlayerLaunch(
             title: title,
             source: nil,
@@ -1479,6 +1809,8 @@ struct DownloadsManageView: View {
     }
 }
 
+// MARK: - 8. History List View (Exact Android contextHeader + vertical 3-dots + 3/5-col Grid)
+
 struct HistoryListView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var activePlayer: PlayerLaunch?
@@ -1487,10 +1819,10 @@ struct HistoryListView: View {
     @State private var activeDropdown: AnchorDropdownState?
     @State private var showClearAlert = false
 
-    private let gridColumns = [GridItem(.adaptive(minimum: 106, maximum: 170), spacing: 12)]
-
     var body: some View {
         GeometryReader { rootGeo in
+            let cols = androidPosterGridColumns(width: rootGeo.size.width)
+
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
                     SubPageHeader("观看历史") {
@@ -1509,30 +1841,30 @@ struct HistoryListView: View {
                                 }
                             }
                         } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 44, height: 44)
+                            AndroidIcons.verticalMore(color: inkColor)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
                         .trackDropdownAnchor("history-more", in: .named("history-root"))
                     }
 
                     if library.history.isEmpty {
                         Spacer()
-                        Text("暂无观看记录").font(.system(size: 16)).foregroundStyle(.secondary)
+                        Text("暂无观看记录")
+                            .font(.system(size: 16))
+                            .foregroundStyle(secondaryColor)
                         Spacer()
                     } else {
                         ScrollView {
-                            LazyVGrid(columns: gridColumns, spacing: 14) {
+                            LazyVGrid(columns: cols, spacing: 12) {
                                 ForEach(library.history) { rec in
                                     Button {
                                         openHistoryRecord(rec)
                                     } label: {
+                                        let sub = (rec.episodeName.isEmpty ? "" : "\(rec.episodeName) · ") + "看到 \(TextFormat.clock(rec.seconds))"
                                         PosterCardView(
                                             title: rec.title,
-                                            subtitleOverride: "\(rec.episodeName) · 看到 \(TextFormat.clock(rec.seconds))",
+                                            subtitleOverride: sub,
                                             marqueeSubtitle: true
                                         )
                                     }
@@ -1540,7 +1872,8 @@ struct HistoryListView: View {
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
+                            .padding(.top, 8)
+                            .padding(.bottom, 24)
                         }
                     }
                 }
@@ -1554,10 +1887,12 @@ struct HistoryListView: View {
             .coordinateSpace(name: "history-root")
             .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer) { launch in
-            PlayerScreen(launch: launch)
+            PlayerScreen(launch: launch) { workName in
+                fallbackQuery = workName
+            }
         }
         .navigationDestination(isPresented: Binding(
             get: { fallbackQuery != nil },
@@ -1592,6 +1927,8 @@ struct HistoryListView: View {
     }
 }
 
+// MARK: - 9. Sources Manage View (Exact Android renderSources())
+
 struct SourcesManageView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var anchorFrames: [String: CGRect] = [:]
@@ -1611,7 +1948,7 @@ struct SourcesManageView: View {
     private var orderedSources: [VideoSource] {
         library.sources.sorted { a, b in
             if a.enabled != b.enabled { return a.enabled }
-            return a.name < b.name
+            return false
         }
     }
 
@@ -1620,120 +1957,135 @@ struct SourcesManageView: View {
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
                     SubPageHeader("片源管理")
+
                     ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        // 1. 浏览规则库
-                        NavigationLink(value: AppRoute.ruleRepository) {
-                            Text("浏览规则库 · \(repoCount) 条")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(brandBlue)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                        }
-                        .buttonStyle(.plain)
-
-                        // 2. 可用源搜索停止个数（安卓同款向下展开浮层）
-                        HStack {
-                            Text("可用源搜索停止个数")
-                                .font(.system(size: 15))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Button {
-                                if activeDropdown != nil { activeDropdown = nil; return }
-                                activeDropdown = AnchorDropdownState(
-                                    items: stopOptions.map { AnchorDropdownItem($0) },
-                                    selectedId: stopLabel,
-                                    anchorFrame: anchorFrames["stop-count"] ?? .zero,
-                                    minWidth: 96,
-                                    maxHeight: 344,
-                                    alignTrailing: true
-                                ) { picked in
-                                    library.setSearchStopCount(picked == "不限" ? 0 : (Int(picked) ?? 5))
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(stopLabel)
-                                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-                                }
-                                .font(.system(size: 15))
-                                .foregroundStyle(brandBlue)
-                                .padding(.horizontal, 10)
-                                .frame(height: 46)
+                        VStack(alignment: .leading, spacing: 0) {
+                            // 1. 浏览规则库 · N 条 (height 52, 14pt BLUE)
+                            NavigationLink(value: AppRoute.ruleRepository) {
+                                Text("浏览规则库 · \(repoCount) 条")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(brandBlue)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 52)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .trackDropdownAnchor("stop-count", in: .named("sources-root"))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
-                        // 3. 片源列表（启用排前，干净白底 + 开关 + 移除）
-                        LazyVStack(spacing: 0) {
-                            ForEach(orderedSources) { src in
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(src.name)
-                                            .font(.system(size: 16))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text(URL(string: src.api)?.host ?? src.api)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                            // 2. 可用源搜索停止个数
+                            HStack {
+                                Text("可用源搜索停止个数")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(inkColor)
+                                Spacer()
+                                Button {
+                                    if activeDropdown != nil { activeDropdown = nil; return }
+                                    activeDropdown = AnchorDropdownState(
+                                        items: stopOptions.map { AnchorDropdownItem($0) },
+                                        selectedId: stopLabel,
+                                        anchorFrame: anchorFrames["stop-count"] ?? .zero,
+                                        minWidth: 96,
+                                        maxHeight: 344,
+                                        alignTrailing: true
+                                    ) { picked in
+                                        library.setSearchStopCount(picked == "不限" ? 0 : (Int(picked) ?? 5))
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 12)
-
-                                    Toggle("", isOn: Binding(
-                                        get: { src.enabled },
-                                        set: { _ in library.toggleSource(src) }
-                                    ))
-                                    .labelsHidden()
-                                    .tint(brandBlue)
-
-                                    Button("移除") { removeTarget = src }
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundStyle(brandBlue)
-                                        .frame(width: 48, height: 44)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(stopLabel)
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(brandBlue)
+                                        AndroidIcons.chevronDown(size: 16, color: brandBlue)
+                                    }
+                                    .padding(.leading, 10)
+                                    .padding(.trailing, 8)
+                                    .frame(height: 48)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.horizontal, 8)
+                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 6))
+                                .trackDropdownAnchor("stop-count", in: .named("sources-root"))
+                            }
+                            .padding(.leading, 8)
+                            .padding(.trailing, 4)
+                            .padding(.vertical, 4)
+
+                            // 3. 片源列表
+                            LazyVStack(spacing: 0) {
+                                ForEach(orderedSources) { src in
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(src.name)
+                                                .font(.system(size: 16))
+                                                .foregroundStyle(inkColor)
+                                                .lineLimit(1)
+                                            Text(URL(string: src.api)?.host ?? src.api)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(secondaryColor)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 12)
+                                        .padding(.leading, 8)
+
+                                        Toggle("", isOn: Binding(
+                                            get: { src.enabled },
+                                            set: { _ in library.toggleSource(src) }
+                                        ))
+                                        .labelsHidden()
+                                        .tint(brandBlue)
+
+                                        Button {
+                                            removeTarget = src
+                                        } label: {
+                                            Text("移除")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(brandBlue)
+                                                .frame(width: 56, height: 48)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                                    }
+                                }
+                            }
+
+                            // 4. 导入按钮 (height 52, 14pt BLUE)
+                            Button {
+                                showFileImporter = true
+                            } label: {
+                                Text("从 JSON 文件导入")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(brandBlue)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 52)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                            Button {
+                                manualName = ""; manualInput = ""
+                                showManualImport = true
+                            } label: {
+                                Text(importing ? "正在导入…" : "导入规则 / 采集接口")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(brandBlue)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 52)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                            .disabled(importing)
+
+                            if !importReport.isEmpty {
+                                Text(importReport)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(secondaryColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 16)
+                                    .textSelection(.enabled)
                             }
                         }
-
-                        // 4. 导入按钮（与安卓 1:1）
-                        Button { showFileImporter = true } label: {
-                            Text("从 JSON 文件导入")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(brandBlue)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 8)
-
-                        Button {
-                            manualName = ""; manualInput = ""
-                            showManualImport = true
-                        } label: {
-                            Text(importing ? "正在导入…" : "导入规则 / 采集接口")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(brandBlue)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(importing)
-
-                        if !importReport.isEmpty {
-                            Text(importReport)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.top, 12)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                        .padding(.bottom, 24)
                     }
                 }
 
@@ -1746,7 +2098,7 @@ struct SourcesManageView: View {
             .coordinateSpace(name: "sources-root")
             .onPreferenceChange(AnchorFramePreferenceKey.self) { anchorFrames = $0 }
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
         .alert("移除 \(removeTarget?.name ?? "")？", isPresented: Binding(
             get: { removeTarget != nil },
@@ -1767,8 +2119,8 @@ struct SourcesManageView: View {
                 if let data = try? Data(contentsOf: url), let raw = String(data: data, encoding: .utf8) {
                     let parsed = CatalogService.shared.parseSourcesJSON(raw)
                     let added = library.installSources(parsed.sources)
-                    var lines = ["本地文件导入：新增 \(added) 条（识别 \(parsed.sources.count) 条，跳过 \(parsed.skipped.count) 条）"]
-                    lines.append(contentsOf: parsed.skipped.prefix(6))
+                    var lines = ["导入 \(added) 个影视规则；跳过 \(parsed.skipped.count) 个其他格式"]
+                    lines.append(contentsOf: parsed.skipped.prefix(8))
                     importReport = lines.joined(separator: "\n")
                 } else {
                     importReport = "无法读取所选文件内容"
@@ -1777,16 +2129,37 @@ struct SourcesManageView: View {
         }
         .sheet(isPresented: $showManualImport) {
             NavigationStack {
-                Form {
+                VStack(alignment: .leading, spacing: 14) {
                     TextField("名称（直接填写采集接口时使用）", text: $manualName)
-                    Section("粘贴 HTTPS 配置地址、采集接口或 JSON") {
-                        TextEditor(text: $manualInput)
-                            .frame(minHeight: 140)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
+                        .font(.system(size: 15))
+                        .padding(12)
+                        .background(pillInactiveColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    TextEditor(text: $manualInput)
+                        .font(.system(size: 14))
+                        .frame(minHeight: 130)
+                        .padding(8)
+                        .scrollContentBackground(.hidden)
+                        .background(pillInactiveColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .overlay(alignment: .topLeading) {
+                            if manualInput.isEmpty {
+                                Text("粘贴 HTTPS 配置地址、采集接口或 JSON")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(secondaryColor.opacity(0.7))
+                                    .padding(14)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
+                    Spacer()
                 }
+                .padding(20)
                 .navigationTitle("导入影视源")
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { showManualImport = false } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -1801,8 +2174,8 @@ struct SourcesManageView: View {
                                     let res = try await CatalogService.shared.importSources(rawInput: input, customName: name)
                                     await MainActor.run {
                                         let added = library.installSources(res.sources)
-                                        var lines = ["导入完成：新增 \(added) 条（识别 \(res.sources.count) 条，跳过 \(res.skipped.count) 条）"]
-                                        lines.append(contentsOf: res.skipped.prefix(6))
+                                        var lines = ["导入 \(added) 个影视规则；跳过 \(res.skipped.count) 个其他格式"]
+                                        lines.append(contentsOf: res.skipped.prefix(8))
                                         importReport = lines.joined(separator: "\n")
                                         importing = false
                                     }
@@ -1818,9 +2191,12 @@ struct SourcesManageView: View {
                     }
                 }
             }
+            .presentationDetents([.medium])
         }
     }
 }
+
+// MARK: - 10. Rule Repository View (Exact Android showRuleRepository())
 
 struct RuleRepositoryView: View {
     @EnvironmentObject var library: LibraryStore
@@ -1832,124 +2208,201 @@ struct RuleRepositoryView: View {
     var body: some View {
         VStack(spacing: 0) {
             SubPageHeader("规则库")
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    _ = library.installSources(catalog)
-                } label: {
-                    Text(missingCount == 0 ? "所有规则已安装" : "一键安装所有 · \(missingCount) 条待安装")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(missingCount == 0 ? Color.secondary.opacity(0.45) : brandBlue)
-                        .clipShape(Capsule())
-                }
-                .disabled(missingCount == 0)
-                .padding(.bottom, 12)
+                    Button {
+                        _ = library.installSources(catalog)
+                    } label: {
+                        Text(missingCount == 0 ? "所有规则已安装" : "一键安装所有 · \(missingCount) 条待安装")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 52)
+                            .background(missingCount == 0 ? secondaryColor.opacity(0.45) : brandBlue)
+                            .clipShape(RoundedRectangle(cornerRadius: 24))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(missingCount == 0)
 
-                ForEach(catalog) { src in
-                    let installed = installedApis.contains(src.api)
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(src.name).font(.system(size: 16))
-                            Text("\(URL(string: src.api)?.host ?? src.api)\nJSON API · 搜索与分集")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                    ForEach(catalog) { src in
+                        let installed = installedApis.contains(src.api)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(src.name)
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(inkColor)
+                                Text("\(URL(string: src.api)?.host ?? src.api)\nJSON API · 搜索与分集")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(secondaryColor)
+                            }
+                            .padding(.vertical, 12)
+                            Spacer()
+                            Button {
+                                library.installSource(src)
+                            } label: {
+                                Text(installed ? "已安装" : "安装")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(installed ? secondaryColor : brandBlue)
+                                    .frame(width: 80, height: 48)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                            .disabled(installed)
                         }
-                        .padding(.vertical, 10)
-                        Spacer()
-                        Button(installed ? "已安装" : "安装") {
-                            library.installSource(src)
-                        }
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(installed ? .secondary : brandBlue)
-                        .disabled(installed)
-                        .frame(width: 72, height: 44)
                     }
                 }
-            }
-            .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
             }
         }
-        .background(Color(.systemBackground))
+        .background(Color.white)
         .navigationBarHidden(true)
     }
 }
+
+// MARK: - 11. WebDAV Settings Dialog (Exact Android DavLibrary.dialog())
 
 struct WebDavSettingsSheet: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var cfg = WebDavConfig()
     @State private var testing = false
-    @State private var testFeedback = ""
+    @State private var statusMessage = ""
 
     var body: some View {
         NavigationStack {
-            Form {
-                Toggle("开启 WebDAV 同步", isOn: $cfg.enabled)
-                TextField("服务器目录 URL（如 https://dav.jianguoyun.com/dav/）", text: $cfg.url)
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("https://服务器/目录/", text: $cfg.url)
+                    .font(.system(size: 15))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("用户名（邮箱/账号）", text: $cfg.username)
+                    .keyboardType(.URL)
+                    .padding(12)
+                    .background(pillInactiveColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                TextField("用户名", text: $cfg.username)
+                    .font(.system(size: 15))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("应用专用密码", text: $cfg.password)
+                    .padding(12)
+                    .background(pillInactiveColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                if cfg.enabled {
-                    Section {
-                        Button {
-                            testAndSave()
-                        } label: {
-                            HStack {
-                                Text(testing ? "正在同步验证…" : "保存并立即同步")
-                                    .foregroundStyle(brandBlue)
-                                if testing { Spacer(); ProgressView() }
-                            }
-                        }
-                        .disabled(testing)
-                    }
-                }
+                SecureField("密码 / 应用专用密码", text: $cfg.password)
+                    .font(.system(size: 15))
+                    .padding(12)
+                    .background(pillInactiveColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                if !testFeedback.isEmpty {
-                    Section("同步状态") {
-                        Text(testFeedback)
-                            .font(.footnote)
-                            .foregroundStyle(testFeedback.hasPrefix("同步成功") ? brandBlue : .red)
+                Toggle("在前台自动同步", isOn: $cfg.enabled)
+                    .font(.system(size: 15))
+                    .foregroundStyle(inkColor)
+                    .tint(brandBlue)
+
+                Text("多端填写同一目录；同步收藏和观看进度。" + (statusMessage.isEmpty ? "" : "\n\(statusMessage)"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(statusMessage.contains("失败") || statusMessage.contains("错误") ? errorRedColor : secondaryColor)
+                    .padding(.top, 2)
+
+                HStack(spacing: 12) {
+                    Button {
+                        disconnectSync()
+                    } label: {
+                        Text("断开同步")
+                            .font(.system(size: 14))
+                            .foregroundStyle(library.davConfig.url.isEmpty ? secondaryColor.opacity(0.5) : brandBlue)
+                            .frame(height: 44)
+                            .padding(.horizontal, 8)
                     }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                    .disabled(testing || library.davConfig.url.isEmpty)
+
+                    Spacer()
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("关闭")
+                            .font(.system(size: 14))
+                            .foregroundStyle(brandBlue)
+                            .frame(height: 44)
+                            .padding(.horizontal, 10)
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                    Button {
+                        saveAndSync()
+                    } label: {
+                        Text(testing ? "同步中…" : "保存并同步")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 42)
+                            .background(brandBlue)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(testing)
                 }
+                .padding(.top, 8)
+
+                Spacer()
             }
+            .padding(20)
+            .background(Color.white)
             .navigationTitle("WebDAV 同步")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { library.saveDavConfig(cfg); dismiss() }
-                }
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                cfg = library.davConfig
+                if !cfg.url.isEmpty { cfg.enabled = true }
+                else { cfg.enabled = true }
             }
-            .onAppear { cfg = library.davConfig }
         }
+        .presentationDetents([.medium])
     }
 
-    private func testAndSave() {
-        library.saveDavConfig(cfg)
+    private func saveAndSync() {
+        var next = cfg
+        next.url = next.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        next.username = next.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.url.isEmpty else {
+            statusMessage = "请输入 HTTPS WebDAV 目录地址。"
+            return
+        }
+        next.enabled = true
+        library.saveDavConfig(next)
         testing = true
-        testFeedback = ""
+        statusMessage = "正在加载云端数据…"
         Task {
             do {
-                let res = try await CatalogService.shared.syncWebDav(config: cfg, favorites: library.favorites, history: library.history)
+                let res = try await CatalogService.shared.syncWebDav(config: next, favorites: library.favorites, history: library.history)
                 await MainActor.run {
                     library.applySync(favorites: res.favorites, history: res.history)
-                    library.davStatus = "同步成功"
-                    testFeedback = "同步成功（收藏 \(res.favorites.count) 条 · 历史 \(res.history.count) 条）"
+                    library.davStatus = ""
+                    statusMessage = "同步完成（收藏 \(res.favorites.count) 条 · 历史 \(res.history.count) 条）"
                     testing = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        dismiss()
+                    }
                 }
             } catch {
                 await MainActor.run {
                     library.davStatus = error.localizedDescription
-                    testFeedback = error.localizedDescription
+                    statusMessage = error.localizedDescription
                     testing = false
                 }
             }
         }
+    }
+
+    private func disconnectSync() {
+        let cleared = WebDavConfig(url: "", username: "", password: "", enabled: false)
+        library.saveDavConfig(cleared)
+        cfg = cleared
+        statusMessage = ""
+        dismiss()
     }
 }

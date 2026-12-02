@@ -169,7 +169,7 @@ final class LibraryStore: ObservableObject {
     @Published var history: [WatchRecord] = []
     @Published var searchHistory: [String] = []
     @Published var davConfig: WebDavConfig = WebDavConfig()
-    @Published var davStatus: String = "未开启"
+    @Published var davStatus: String = "未配置 WebDAV"
     @Published var searchStopCount: Int = 5
 
     private let dir: URL
@@ -194,7 +194,7 @@ final class LibraryStore: ObservableObject {
         history = read("history.json") ?? []
         searchHistory = read("search_history.json") ?? []
         davConfig = read("webdav.json") ?? WebDavConfig()
-        davStatus = davConfig.enabled ? "" : "未开启"
+        davStatus = (davConfig.enabled && !davConfig.url.isEmpty) ? "" : "未配置 WebDAV"
         if UserDefaults.standard.object(forKey: "search_stop_count") != nil {
             searchStopCount = UserDefaults.standard.integer(forKey: "search_stop_count")
         }
@@ -285,6 +285,12 @@ final class LibraryStore: ObservableObject {
         write(searchHistory, to: "search_history.json")
     }
 
+    func removeSearchHistory(_ keyword: String) {
+        let clean = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchHistory.removeAll { $0.caseInsensitiveCompare(clean) == .orderedSame }
+        write(searchHistory, to: "search_history.json")
+    }
+
     func clearSearchHistory() {
         searchHistory.removeAll()
         write(searchHistory, to: "search_history.json")
@@ -292,7 +298,7 @@ final class LibraryStore: ObservableObject {
 
     func saveDavConfig(_ config: WebDavConfig) {
         davConfig = config
-        davStatus = config.enabled ? "" : "未开启"
+        davStatus = (config.enabled && !config.url.isEmpty) ? "" : "未配置 WebDAV"
         write(config, to: "webdav.json")
     }
 

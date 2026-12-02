@@ -1,0 +1,549 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Exact Android Color Palette (NativeShell.java)
+
+let inkColor = Color(red: 26.0 / 255.0, green: 29.0 / 255.0, blue: 34.0 / 255.0)         // #1A1D22
+let secondaryColor = Color(red: 92.0 / 255.0, green: 101.0 / 255.0, blue: 112.0 / 255.0) // #5C6570
+let navBgColor = Color(red: 250.0 / 255.0, green: 251.0 / 255.0, blue: 252.0 / 255.0)    // #FAFBFC
+let navActivePillColor = Color(red: 224.0 / 255.0, green: 244.0 / 255.0, blue: 251.0 / 255.0) // #E0F4FB
+let cardSurfaceColor = Color(red: 244.0 / 255.0, green: 247.0 / 255.0, blue: 250.0 / 255.0)   // #F4F7FA
+let posterPlaceholderColor = Color(red: 237.0 / 255.0, green: 240.0 / 255.0, blue: 244.0 / 255.0) // #EDF0F4
+let pillInactiveColor = Color(red: 243.0 / 255.0, green: 245.0 / 255.0, blue: 246.0 / 255.0)  // #F3F5F6
+let pillActiveColor = Color(red: 231.0 / 255.0, green: 245.0 / 255.0, blue: 252.0 / 255.0)    // #E7F5FC
+let chipBgColor = Color(red: 242.0 / 255.0, green: 245.0 / 255.0, blue: 248.0 / 255.0)        // #F2F5F8
+let borderStrokeColor = Color(red: 228.0 / 255.0, green: 232.0 / 255.0, blue: 236.0 / 255.0)  // #E4E8EC
+let errorRedColor = Color(red: 180.0 / 255.0, green: 35.0 / 255.0, blue: 24.0 / 255.0)       // #B42318
+let seekCyanColor = Color(red: 0.0, green: 180.0 / 255.0, blue: 230.0 / 255.0)               // #00B4E6
+
+// MARK: - Exact Android neutral_press Button Style
+
+struct NeutralPressButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 8
+    var normalColor: Color = .clear
+    var pressedColor: Color = Color.black.opacity(0.078) // #14000000
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(configuration.isPressed ? pressedColor : normalColor)
+            )
+    }
+}
+
+/// Exact Android `NativeShell.button(label, listener)` — 14pt BLUE text, transparent normal, #14000000 rounded press
+struct AndroidTextButton: View {
+    let title: String
+    var fontSize: CGFloat = 14
+    var fontWeight: Font.Weight = .regular
+    var color: Color = brandBlue
+    var alignment: Alignment = .center
+    var height: CGFloat = 48
+    var horizontalPadding: CGFloat = 8
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: fontSize, weight: fontWeight))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: alignment == .center ? nil : .infinity, alignment: alignment)
+                .frame(height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+    }
+}
+
+// MARK: - Exact SVG Vector Path Parser (renders Android res/drawable/*.xml pathData 1:1)
+
+enum SVGPathBuilder {
+    static func build(_ d: String, in rect: CGRect, viewport: CGSize) -> Path {
+        var path = Path()
+        let sx = rect.width / max(1, viewport.width)
+        let sy = rect.height / max(1, viewport.height)
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+
+        let tokens = tokenize(d)
+        var i = 0
+        var cur = CGPoint.zero
+        var start = CGPoint.zero
+        var cmd: Character = " "
+
+        func nextNum() -> CGFloat? {
+            guard i < tokens.count, let v = Double(tokens[i]) else { return nil }
+            i += 1
+            return CGFloat(v)
+        }
+
+        while i < tokens.count {
+            let t = tokens[i]
+            if t.count == 1, let c = t.first, c.isLetter {
+                cmd = c
+                i += 1
+                if cmd == "Z" || cmd == "z" {
+                    path.closeSubpath()
+                    cur = start
+                    continue
+                }
+            }
+            switch cmd {
+            case "M":
+                guard let x = nextNum(), let y = nextNum() else { break }
+                cur = CGPoint(x: x, y: y)
+                start = cur
+                path.move(to: pt(cur.x, cur.y))
+                cmd = "L"
+            case "L":
+                guard let x = nextNum(), let y = nextNum() else { break }
+                cur = CGPoint(x: x, y: y)
+                path.addLine(to: pt(cur.x, cur.y))
+            case "H":
+                guard let x = nextNum() else { break }
+                cur.x = x
+                path.addLine(to: pt(cur.x, cur.y))
+            case "V":
+                guard let y = nextNum() else { break }
+                cur.y = y
+                path.addLine(to: pt(cur.x, cur.y))
+            case "A":
+                guard let rx = nextNum(),
+                      let ry = nextNum(),
+                      let xAxisRot = nextNum(),
+                      let largeArcFlag = nextNum(),
+                      let sweepFlag = nextNum(),
+                      let x = nextNum(),
+                      let y = nextNum() else { break }
+                addSVGArc(
+                    to: &path,
+                    from: cur,
+                    end: CGPoint(x: x, y: y),
+                    rx: rx,
+                    ry: ry,
+                    phiDeg: xAxisRot,
+                    largeArc: largeArcFlag != 0,
+                    sweep: sweepFlag != 0,
+                    map: pt
+                )
+                cur = CGPoint(x: x, y: y)
+            default:
+                i += 1
+            }
+        }
+        return path
+    }
+
+    private static func tokenize(_ d: String) -> [String] {
+        let pattern = #"([A-Za-z])|([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = d as NSString
+        return regex.matches(in: d, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+    }
+
+    // Standard W3C SVG elliptical arc to cubic Bezier segments
+    private static func addSVGArc(
+        to path: inout Path,
+        from p1: CGPoint,
+        end p2: CGPoint,
+        rx rawRx: CGFloat,
+        ry rawRy: CGFloat,
+        phiDeg: CGFloat,
+        largeArc: Bool,
+        sweep: Bool,
+        map: (CGFloat, CGFloat) -> CGPoint
+    ) {
+        if p1 == p2 { return }
+        var rx = abs(rawRx), ry = abs(rawRy)
+        if rx == 0 || ry == 0 {
+            path.addLine(to: map(p2.x, p2.y))
+            return
+        }
+        let phi = phiDeg * .pi / 180.0
+        let cosPhi = cos(phi), sinPhi = sin(phi)
+        let dx2 = (p1.x - p2.x) / 2.0, dy2 = (p1.y - p2.y) / 2.0
+        let x1p = cosPhi * dx2 + sinPhi * dy2
+        let y1p = -sinPhi * dx2 + cosPhi * dy2
+
+        var rxSq = rx * rx, rySq = ry * ry
+        let x1pSq = x1p * x1p, y1pSq = y1p * y1p
+        let radicandCheck = x1pSq / rxSq + y1pSq / rySq
+        if radicandCheck > 1 {
+            let scale = sqrt(radicandCheck)
+            rx *= scale; ry *= scale
+            rxSq = rx * rx; rySq = ry * ry
+        }
+        let sign: CGFloat = (largeArc == sweep) ? -1.0 : 1.0
+        let num = max(0, rxSq * rySq - rxSq * y1pSq - rySq * x1pSq)
+        let den = max(1e-9, rxSq * y1pSq + rySq * x1pSq)
+        let coef = sign * sqrt(num / den)
+        let cxp = coef * (rx * y1p / ry)
+        let cyp = coef * (-ry * x1p / rx)
+
+        let cx = cosPhi * cxp - sinPhi * cyp + (p1.x + p2.x) / 2.0
+        let cy = sinPhi * cxp + cosPhi * cyp + (p1.y + p2.y) / 2.0
+
+        func angle(_ ux: CGFloat, _ uy: CGFloat, _ vx: CGFloat, _ vy: CGFloat) -> CGFloat {
+            let dot = ux * vx + uy * vy
+            let len = max(1e-9, sqrt(ux * ux + uy * uy) * sqrt(vx * vx + vy * vy))
+            let a = acos(max(-1, min(1, dot / len)))
+            return (ux * vy - uy * vx < 0) ? -a : a
+        }
+
+        let ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry
+        let vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry
+        let theta1 = angle(1, 0, ux, uy)
+        var dTheta = angle(ux, uy, vx, vy)
+        if !sweep && dTheta > 0 { dTheta -= 2 * .pi }
+        else if sweep && dTheta < 0 { dTheta += 2 * .pi }
+
+        let segs = max(1, Int(ceil(abs(dTheta) / (.pi / 2.0))))
+        let delta = dTheta / CGFloat(segs)
+        let alpha = (4.0 / 3.0) * tan(delta / 4.0)
+
+        var t = theta1
+        for _ in 0..<segs {
+            let t2 = t + delta
+            let c1 = cos(t), s1 = sin(t)
+            let c2 = cos(t2), s2 = sin(t2)
+
+            let q1 = CGPoint(x: c1 - alpha * s1, y: s1 + alpha * c1)
+            let q2 = CGPoint(x: c2 + alpha * s2, y: s2 - alpha * c2)
+            let ep = CGPoint(x: c2, y: s2)
+
+            func transform(_ p: CGPoint) -> CGPoint {
+                let x = cosPhi * (rx * p.x) - sinPhi * (ry * p.y) + cx
+                let y = sinPhi * (rx * p.x) + cosPhi * (ry * p.y) + cy
+                return map(x, y)
+            }
+
+            path.addCurve(to: transform(ep), control1: transform(q1), control2: transform(q2))
+            t = t2
+        }
+    }
+}
+
+struct AndroidVectorIcon: View {
+    let pathData: String
+    let viewport: CGFloat
+    var strokeWidth: CGFloat = 1.8
+    var color: Color = brandBlue
+    var size: CGFloat = 22
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let rect = CGRect(origin: .zero, size: sz)
+            let p = SVGPathBuilder.build(pathData, in: rect, viewport: CGSize(width: viewport, height: viewport))
+            let scale = sz.width / viewport
+            ctx.stroke(
+                p,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: strokeWidth * scale, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - 1:1 Android Drawable Icons
+
+enum AndroidIcons {
+    // res/drawable/ic_history.xml (viewport 24x24, stroke 1.8)
+    static func history(size: CGFloat = 22, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M4,8 A9,9 0,1 1,3,14 M3,4 L3,9 L8,9 M12,7 L12,12 L16,14",
+            viewport: 24,
+            strokeWidth: 1.8,
+            color: color,
+            size: size
+        )
+    }
+
+    // res/drawable/ic_download.xml (viewport 24x24, stroke 1.8)
+    static func download(size: CGFloat = 22, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M12,3.6 L12,15.6 M7.2,11.4 L12,16.2 L16.8,11.4 M4.2,19.8 L19.8,19.8",
+            viewport: 24,
+            strokeWidth: 1.8,
+            color: color,
+            size: size
+        )
+    }
+
+    // res/drawable/ic_media_sources.xml (viewport 20x20, stroke 1.55)
+    static func mediaSources(size: CGFloat = 22, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M3,4 H17 V8 H3 Z M3,12 H17 V16 H3 Z M5.5,6 H6 M5.5,14 H6",
+            viewport: 20,
+            strokeWidth: 1.55,
+            color: color,
+            size: size
+        )
+    }
+
+    // res/drawable/ic_cloud_sync.xml (viewport 20x20, stroke 1.65)
+    static func cloudSync(size: CGFloat = 22, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M5.7,15.5 H15.6 A3.1,3.1 0,0 0,15.7 9.3 A5.1,5.1 0,0 0,5.8 8.6 A3.45,3.45 0,0 0,5.7 15.5 Z",
+            viewport: 20,
+            strokeWidth: 1.65,
+            color: color,
+            size: size
+        )
+    }
+
+    // res/drawable/ic_sync.xml (viewport 20x20, stroke 1.75)
+    static func syncArrows(size: CGFloat = 18, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M15.6,7.4 A6.2,6.2 0,0 0,5.3 5.8 M5.3,2.8 L5.3,5.8 L8.3,5.8 M4.4,12.6 A6.2,6.2 0,0 0,14.7 14.2 M14.7,17.2 L14.7,14.2 L11.7,14.2",
+            viewport: 20,
+            strokeWidth: 1.75,
+            color: color,
+            size: size
+        )
+    }
+
+    // NativeShell.hotChevron(color, sizeDp)
+    static func chevronDown(size: CGFloat = 16, color: Color = inkColor) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2
+            var p = Path()
+            p.move(to: CGPoint(x: cx - 4, y: cy - 2))
+            p.addLine(to: CGPoint(x: cx, y: cy + 2))
+            p.addLine(to: CGPoint(x: cx + 4, y: cy - 2))
+            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: size, height: size)
+    }
+
+    // SourceRow custom chevron (open/closed)
+    static func expandChevron(isOpen: Bool, color: Color = secondaryColor) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2, s: CGFloat = 4.5
+            var p = Path()
+            if isOpen {
+                p.move(to: CGPoint(x: cx - s, y: cy + s * 0.5))
+                p.addLine(to: CGPoint(x: cx, y: cy - s * 0.5))
+                p.addLine(to: CGPoint(x: cx + s, y: cy + s * 0.5))
+            } else {
+                p.move(to: CGPoint(x: cx - s, y: cy - s * 0.5))
+                p.addLine(to: CGPoint(x: cx, y: cy + s * 0.5))
+                p.addLine(to: CGPoint(x: cx + s, y: cy - s * 0.5))
+            }
+            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 24, height: 24)
+    }
+
+    // SourceRow solid blue circle + white triangle
+    static func playCircle(size: CGFloat = 28) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2, r = min(cx, cy)
+            let circle = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+            ctx.fill(circle, with: .color(brandBlue))
+            let t = r * 0.42
+            var tri = Path()
+            tri.move(to: CGPoint(x: cx - t * 0.65, y: cy - t))
+            tri.addLine(to: CGPoint(x: cx + t * 0.95, y: cy))
+            tri.addLine(to: CGPoint(x: cx - t * 0.65, y: cy + t))
+            tri.closeSubpath()
+            ctx.fill(tri, with: .color(.white))
+        }
+        .frame(width: size, height: size)
+    }
+
+    // MainActivity inlineAction: search magnifier or clear X
+    static func searchInlineIcon(showClear: Bool, active: Bool) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2
+            let color = active ? inkColor : Color(red: 110.0 / 255.0, green: 114.0 / 255.0, blue: 119.0 / 255.0)
+            let style = StrokeStyle(lineWidth: 1.8, lineCap: .round)
+            if showClear {
+                var p = Path()
+                p.move(to: CGPoint(x: cx - 5, y: cy - 5))
+                p.addLine(to: CGPoint(x: cx + 5, y: cy + 5))
+                p.move(to: CGPoint(x: cx - 5, y: cy + 5))
+                p.addLine(to: CGPoint(x: cx + 5, y: cy - 5))
+                ctx.stroke(p, with: .color(color), style: style)
+            } else {
+                let circle = Path(ellipseIn: CGRect(x: cx - 2 - 6.5, y: cy - 2 - 6.5, width: 13, height: 13))
+                ctx.stroke(circle, with: .color(color), style: style)
+                var handle = Path()
+                handle.move(to: CGPoint(x: cx + 3, y: cy + 3))
+                handle.addLine(to: CGPoint(x: cx + 8, y: cy + 8))
+                ctx.stroke(handle, with: .color(color), style: style)
+            }
+        }
+        .frame(width: 44, height: 48)
+    }
+
+    // MainActivity vertical 3-dots "more" icon (history options)
+    static func verticalMore(color: Color = inkColor) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2
+            for dy: CGFloat in [-6, 0, 6] {
+                let dot = Path(ellipseIn: CGRect(x: cx - 1.6, y: cy + dy - 1.6, width: 3.2, height: 3.2))
+                ctx.fill(dot, with: .color(color))
+            }
+        }
+        .frame(width: 48, height: 48)
+    }
+
+    // Favorites card top-right unfollow X
+    static func unfollowX() -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2, r: CGFloat = 4.2
+            var p = Path()
+            p.move(to: CGPoint(x: cx - r, y: cy - r))
+            p.addLine(to: CGPoint(x: cx + r, y: cy + r))
+            p.move(to: CGPoint(x: cx + r, y: cy - r))
+            p.addLine(to: CGPoint(x: cx - r, y: cy + r))
+            ctx.stroke(p, with: .color(secondaryColor), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        }
+        .frame(width: 24, height: 24)
+        .background(Color.white.opacity(0.90))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    // PlayerButton exact Canvas icons (play, pause, close, bookmark, episodes, fullscreen)
+    enum PlayerGlyph {
+        case play, pause, close, bookmark(filled: Bool), episodes, fullscreen(exit: Bool)
+    }
+
+    static func playerGlyph(_ glyph: PlayerGlyph, color: Color = .white, scale: CGFloat = 0.8) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: cx + x * scale, y: cy + y * scale) }
+            let stroke = StrokeStyle(lineWidth: 2.0 * scale, lineCap: .round, lineJoin: .round)
+
+            switch glyph {
+            case .play:
+                var p = Path()
+                p.move(to: pt(-6, -10)); p.addLine(to: pt(10, 0)); p.addLine(to: pt(-6, 10)); p.closeSubpath()
+                ctx.fill(p, with: .color(color))
+            case .pause:
+                let r1 = Path(roundedRect: CGRect(x: cx - 8 * scale, y: cy - 10 * scale, width: 5 * scale, height: 20 * scale), cornerRadius: 1 * scale)
+                let r2 = Path(roundedRect: CGRect(x: cx + 3 * scale, y: cy - 10 * scale, width: 5 * scale, height: 20 * scale), cornerRadius: 1 * scale)
+                ctx.fill(r1, with: .color(color))
+                ctx.fill(r2, with: .color(color))
+            case .close:
+                var p = Path()
+                p.move(to: pt(-7, -7)); p.addLine(to: pt(7, 7))
+                p.move(to: pt(-7, 7)); p.addLine(to: pt(7, -7))
+                ctx.stroke(p, with: .color(color), style: stroke)
+            case .bookmark(let filled):
+                var p = Path()
+                p.move(to: pt(-7, -10)); p.addLine(to: pt(7, -10)); p.addLine(to: pt(7, 10)); p.addLine(to: pt(0, 5)); p.addLine(to: pt(-7, 10)); p.closeSubpath()
+                if filled { ctx.fill(p, with: .color(color)) }
+                ctx.stroke(p, with: .color(color), style: stroke)
+            case .episodes:
+                for sx: CGFloat in [-1, 1] {
+                    for sy: CGFloat in [-1, 1] {
+                        let x0 = (sx < 0 ? -9 : 2) * scale, y0 = (sy < 0 ? -9 : 2) * scale
+                        let rect = CGRect(x: cx + x0, y: cy + y0, width: 7 * scale, height: 7 * scale)
+                        ctx.stroke(Path(roundedRect: rect, cornerRadius: 1 * scale), with: .color(color), style: stroke)
+                    }
+                }
+            case .fullscreen(let exit):
+                var p = Path()
+                let a: CGFloat = exit ? 4 : 10, b: CGFloat = exit ? 11 : 4
+                for sx: CGFloat in [-1, 1] {
+                    for sy: CGFloat in [-1, 1] {
+                        p.move(to: pt(sx * a, sy * b))
+                        p.addLine(to: pt(sx * a, sy * a))
+                        p.addLine(to: pt(sx * b, sy * a))
+                    }
+                }
+                ctx.stroke(p, with: .color(color), style: stroke)
+            }
+        }
+        .frame(width: 48, height: 48)
+    }
+}
+
+// MARK: - 1:1 Android Bottom Navigation Bar (NativeShell.java:162-168, 526)
+
+struct AndroidBottomNavBar: View {
+    let selectedTab: Int
+    let onSelectTab: (Int) -> Void
+
+    private let items: [(tag: Int, title: String)] = [
+        (0, "推荐"),
+        (1, "收藏"),
+        (2, "我的")
+    ]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items, id: \.tag) { item in
+                let active = selectedTab == item.tag
+                Button {
+                    onSelectTab(item.tag)
+                } label: {
+                    VStack(spacing: 2) {
+                        navIcon(tag: item.tag)
+                            .frame(width: 28, height: 28)
+                        Text(item.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(secondaryColor)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18)
+                            .fill(active ? navActivePillColor : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(NeutralPressButtonStyle(
+                    cornerRadius: 18,
+                    normalColor: active ? navActivePillColor : .clear,
+                    pressedColor: Color(red: 242.0 / 255.0, green: 243.0 / 255.0, blue: 245.0 / 255.0)
+                ))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(navBgColor.ignoresSafeArea(edges: .bottom))
+    }
+
+    @ViewBuilder
+    private func navIcon(tag: Int) -> some View {
+        Canvas { ctx, sz in
+            let cx = sz.width / 2, cy = sz.height / 2
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: cx + x, y: cy + y) }
+            let style = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            var p = Path()
+            if tag == 0 {
+                // 推荐 (House)
+                p.move(to: pt(-10, -1)); p.addLine(to: pt(0, -9)); p.addLine(to: pt(10, -1))
+                p.move(to: pt(-7, -2)); p.addLine(to: pt(-7, 9)); p.addLine(to: pt(7, 9)); p.addLine(to: pt(7, -2))
+            } else if tag == 1 {
+                // 收藏 (Bookmark)
+                p.move(to: pt(-7, -9)); p.addLine(to: pt(7, -9)); p.addLine(to: pt(7, 10)); p.addLine(to: pt(0, 5)); p.addLine(to: pt(-7, 10)); p.closeSubpath()
+            } else {
+                // 我的 (Person)
+                let head = Path(ellipseIn: CGRect(x: cx - 4, y: cy - 5 - 4, width: 8, height: 8))
+                ctx.stroke(head, with: .color(secondaryColor), style: style)
+                p.addArc(center: CGPoint(x: cx, y: cy + 9.5), radius: 9, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+            }
+            ctx.stroke(p, with: .color(secondaryColor), style: style)
+        }
+    }
+}
+
+// MARK: - Responsive Column Helper (Exact Android: screenWidthDp >= 600 ? 5 : 3)
+
+func androidPosterGridColumns(width: CGFloat) -> [GridItem] {
+    let count = width >= 600 ? 5 : (width >= 340 ? 3 : 2)
+    return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+}
+
+func androidEpisodeGridColumns(width: CGFloat) -> [GridItem] {
+    let count = width >= 600 ? 6 : 4
+    return Array(repeating: GridItem(.flexible(), spacing: 4), count: count)
+}

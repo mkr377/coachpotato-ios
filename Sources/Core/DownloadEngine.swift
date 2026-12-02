@@ -13,7 +13,7 @@ final class DownloadEngine: ObservableObject {
     private let liveMaxCache = 24
     private let liveConcurrency = 6
 
-    private let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+    private let ua = "Coachpotato/0.5.6 (Android)"
     private let session: URLSession
     private let stateURL: URL
     let outputDir: URL
@@ -22,6 +22,7 @@ final class DownloadEngine: ObservableObject {
     private var activeJobs: [String: Task<Void, Never>] = [:]
     private var hlsSessions: [String: HlsDownloadSession] = [:]
     private var liveSessions: [String: LivePrefetchSession] = [:]
+    private var directUrls: [String: URL] = [:]
     private var lastPublishTime: TimeInterval = 0
 
     // Local 127.0.0.1 HTTP Proxy
@@ -201,14 +202,29 @@ final class DownloadEngine: ObservableObject {
                 return LiveStreamHandle(url: live, close: {})
             }
         }
-        guard isM3u8(mediaUrl), original.host != "127.0.0.1", original.host != "localhost" else {
+        guard original.host != "127.0.0.1", original.host != "localhost", !original.isFileURL else {
             return LiveStreamHandle(url: original, close: {})
         }
         let port = ensureProxyStarted()
-        guard port > 0, let localURL = URL(string: "http://127.0.0.1:\(port)/live/\(UUID().uuidString.prefix(10))/index.m3u8") else {
+        guard port > 0 else {
             return LiveStreamHandle(url: original, close: {})
         }
-        let sid = localURL.pathComponents[2]
+        let sid = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10))
+        if !isM3u8(mediaUrl) {
+            let ext = pathExt(mediaUrl)
+            guard let localDirect = URL(string: "http://127.0.0.1:\(port)/direct/\(sid)/video\(ext)") else {
+                return LiveStreamHandle(url: original, close: {})
+            }
+            lock.lock(); directUrls[sid] = original; lock.unlock()
+            return LiveStreamHandle(url: localDirect, close: { [weak self] in
+                self?.lock.lock()
+                self?.directUrls.removeValue(forKey: sid)
+                self?.lock.unlock()
+            })
+        }
+        guard let localURL = URL(string: "http://127.0.0.1:\(port)/live/\(sid)/index.m3u8") else {
+            return LiveStreamHandle(url: original, close: {})
+        }
         let liveSession = LivePrefetchSession(engine: self, sid: sid, sourceURL: original)
         lock.lock(); liveSessions[sid] = liveSession; lock.unlock()
         liveSession.startResolve()
@@ -885,17 +901,31 @@ final class DownloadEngine: ObservableObject {
             let method = String(parts[0]).uppercased()
             let path = String(parts[1]).components(separatedBy: "?").first ?? ""
 
+            var rangeHeader: String?
+            for hdr in text.components(separatedBy: "\r\n").dropFirst() {
+                if hdr.lowercased().hasPrefix("range:") {
+                    rangeHeader = String(hdr.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                    break
+                }
+            }
+
             Task {
-                await self.routeProxyRequest(conn: conn, method: method, path: path)
+                await self.routeProxyRequest(conn: conn, method: method, path: path, rangeHeader: rangeHeader)
             }
         }
     }
 
-    private func routeProxyRequest(conn: NWConnection, method: String, path: String) async {
+    private func routeProxyRequest(conn: NWConnection, method: String, path: String, rangeHeader: String? = nil) async {
         let segs = path.split(separator: "/").map(String.init)
         guard segs.count >= 3 else { sendHTTP(conn, code: 404, type: "text/plain", body: Data()); return }
 
         do {
+            if segs[0] == "direct" {
+                lock.lock(); let remote = directUrls[segs[1]]; lock.unlock()
+                guard let remote else { sendHTTP(conn, code: 404, type: "text/plain", body: Data()); return }
+                await streamDirectProxy(conn: conn, method: method, remote: remote, rangeHeader: rangeHeader)
+                return
+            }
             if segs[0] == "live" {
                 lock.lock(); let ls = liveSessions[segs[1]]; lock.unlock()
                 guard let ls else { sendHTTP(conn, code: 404, type: "text/plain", body: Data()); return }
@@ -937,6 +967,53 @@ final class DownloadEngine: ObservableObject {
             }
         } catch {
             sendHTTP(conn, code: 500, type: "text/plain", body: Data())
+        }
+    }
+
+    private func streamDirectProxy(conn: NWConnection, method: String, remote: URL, rangeHeader: String?) async {
+        var req = URLRequest(url: remote)
+        req.httpMethod = method == "HEAD" ? "HEAD" : "GET"
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        if let r = rangeHeader, !r.isEmpty {
+            req.setValue(r, forHTTPHeaderField: "Range")
+        }
+        do {
+            let (bytes, resp) = try await session.bytes(for: req)
+            let http = resp as? HTTPURLResponse
+            let code = http?.statusCode ?? 200
+            let reason = code == 206 ? "Partial Content" : (code == 200 ? "OK" : "Error")
+            let ct = http?.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
+            var hdr = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(ct)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+            if let cl = http?.value(forHTTPHeaderField: "Content-Length") { hdr += "Content-Length: \(cl)\r\n" }
+            if let cr = http?.value(forHTTPHeaderField: "Content-Range") { hdr += "Content-Range: \(cr)\r\n" }
+            hdr += "\r\n"
+            conn.send(content: Data(hdr.utf8), completion: .contentProcessed { _ in })
+            if method == "HEAD" {
+                conn.cancel()
+                return
+            }
+            var chunk = Data()
+            chunk.reserveCapacity(65536)
+            for try await b in bytes {
+                chunk.append(b)
+                if chunk.count >= 65536 {
+                    let out = chunk
+                    chunk.removeAll(keepingCapacity: true)
+                    let failed = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                        conn.send(content: out, completion: .contentProcessed { err in
+                            cont.resume(returning: err != nil)
+                        })
+                    }
+                    if failed { break }
+                }
+            }
+            if !chunk.isEmpty {
+                conn.send(content: chunk, completion: .contentProcessed { _ in conn.cancel() })
+            } else {
+                conn.cancel()
+            }
+        } catch {
+            sendHTTP(conn, code: 502, type: "text/plain", body: Data())
         }
     }
 

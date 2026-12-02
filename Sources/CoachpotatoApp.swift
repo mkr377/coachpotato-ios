@@ -89,7 +89,7 @@ struct RootTabView: View {
             }
         }
         .background(Color.white.ignoresSafeArea())
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .ignoresSafeArea(edges: .bottom)
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 autoSyncIfNeeded()

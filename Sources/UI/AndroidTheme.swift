@@ -307,6 +307,17 @@ enum AndroidIcons {
         )
     }
 
+    // res/drawable/ic_check_circle_sync.xml (viewport 20x20, stroke 1.65)
+    static func checkCircleSync(size: CGFloat = 15, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M10,2.5 A7.5,7.5 0,1 1,9.999 2.5 Z M6.4,10.1 L8.9,12.6 L13.7,7.8",
+            viewport: 20,
+            strokeWidth: 1.65,
+            color: color,
+            size: size
+        )
+    }
+
     // NativeShell.hotChevron(color, sizeDp)
     static func chevronDown(size: CGFloat = 16, color: Color = inkColor) -> some View {
         Canvas { ctx, sz in
@@ -507,8 +518,9 @@ struct AndroidBottomNavBar: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(navBgColor.ignoresSafeArea(edges: .bottom))
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .background(navBgColor)
     }
 
     @ViewBuilder
@@ -546,4 +558,97 @@ func androidPosterGridColumns(width: CGFloat) -> [GridItem] {
 func androidEpisodeGridColumns(width: CGFloat) -> [GridItem] {
     let count = width >= 600 ? 6 : 4
     return Array(repeating: GridItem(.flexible(), spacing: 4), count: count)
+}
+
+// MARK: - 1:1 Android Material Switch (slim track + floating thumb)
+
+struct AndroidMaterialSwitch: View {
+    @Binding var isOn: Bool
+
+    private let accentThumb = Color(red: 0.0, green: 123.0 / 255.0, blue: 167.0 / 255.0) // #007BA7 (styles.xml colorAccent)
+    private let activeTrack = Color(red: 128.0 / 255.0, green: 195.0 / 255.0, blue: 220.0 / 255.0)
+    private let inactiveTrack = Color(red: 185.0 / 255.0, green: 191.0 / 255.0, blue: 199.0 / 255.0)
+    private let inactiveThumb = Color(red: 250.0 / 255.0, green: 250.0 / 255.0, blue: 250.0 / 255.0)
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isOn.toggle()
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? activeTrack : inactiveTrack)
+                    .frame(width: 34, height: 14)
+
+                Circle()
+                    .fill(isOn ? accentThumb : inactiveThumb)
+                    .frame(width: 20, height: 20)
+                    .shadow(color: .black.opacity(0.22), radius: 1.5, x: 0, y: 1)
+            }
+            .frame(width: 40, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 1:1 Android SeekBar (thin track + compact #00B4E6 cyan dot thumb)
+
+struct AndroidSeekBar: View {
+    let current: Double
+    let total: Double
+    let enabled: Bool
+    let onScrubChanged: (Double) -> Void
+    let onScrubEnded: (Double) -> Void
+
+    @State private var dragging = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width - 14)
+            let ratio = total > 0 ? CGFloat(min(1, max(0, current / total))) : 0
+            let thumbSize: CGFloat = dragging ? 16 : 12
+            let centerX = 7 + ratio * w
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.gray.opacity(0.65))
+                    .frame(width: w, height: 2.4)
+                    .offset(x: 7)
+
+                Capsule()
+                    .fill(seekCyanColor)
+                    .frame(width: max(0, ratio * w), height: 2.4)
+                    .offset(x: 7)
+
+                Circle()
+                    .fill(enabled ? seekCyanColor : Color.gray)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .position(x: centerX, y: geo.size.height / 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { val in
+                        guard enabled && total > 0 else { return }
+                        dragging = true
+                        let r = min(1, max(0, (val.location.x - 7) / w))
+                        onScrubChanged(Double(r) * total)
+                    }
+                    .onEnded { val in
+                        guard enabled && total > 0 else {
+                            dragging = false
+                            return
+                        }
+                        let r = min(1, max(0, (val.location.x - 7) / w))
+                        let target = Double(r) * total
+                        dragging = false
+                        onScrubEnded(target)
+                    }
+            )
+        }
+        .frame(height: 48)
+    }
 }

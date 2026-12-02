@@ -440,24 +440,20 @@ struct PlayerScreen: View {
                 .foregroundStyle(.white)
                 .frame(width: 44, alignment: .leading)
 
-            Slider(
-                value: Binding(
-                    get: { isScrubbing ? scrubSeconds : currentSeconds },
-                    set: { val in
-                        isScrubbing = true
-                        scrubSeconds = val
-                    }
-                ),
-                in: 0...max(1, durationSeconds),
-                onEditingChanged: { editing in
-                    if !editing {
-                        seekTo(scrubSeconds)
-                        isScrubbing = false
-                    }
+            AndroidSeekBar(
+                current: isScrubbing ? scrubSeconds : currentSeconds,
+                total: max(1, durationSeconds),
+                enabled: durationSeconds > 0,
+                onScrubChanged: { val in
+                    isScrubbing = true
+                    scrubSeconds = val
+                },
+                onScrubEnded: { val in
+                    scrubSeconds = val
+                    seekTo(val)
+                    isScrubbing = false
                 }
             )
-            .tint(seekCyanColor)
-            .disabled(durationSeconds <= 0)
 
             if wide || isFullscreen {
                 Button {

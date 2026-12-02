@@ -1598,14 +1598,37 @@ struct ProfileTabView: View {
                     }
                     .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
-                    Button {
-                        showDavSheet = true
-                    } label: {
-                        profileRowLabel(title: "WebDAV 同步") {
-                            AndroidIcons.cloudSync(size: 22, color: brandBlue)
+                    HStack(spacing: 4) {
+                        Button {
+                            showDavSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                AndroidIcons.cloudSync(size: 22, color: brandBlue)
+                                Text("WebDAV 同步")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(brandBlue)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 56)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                        if library.davConfig.enabled && !library.davConfig.url.isEmpty {
+                            HStack(spacing: 4) {
+                                AndroidIcons.checkCircleSync(size: 15, color: brandBlue)
+                                Text("已开启")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(brandBlue)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color(red: 221.0 / 255.0, green: 242.0 / 255.0, blue: 252.0 / 255.0)) // #DDF2FC
+                            .clipShape(Capsule())
+                        }
+
+                        Spacer()
                     }
-                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
                     if !visibleDavStatus.isEmpty {
                         Text(visibleDavStatus)
@@ -2026,12 +2049,11 @@ struct SourcesManageView: View {
                                         .padding(.vertical, 12)
                                         .padding(.leading, 8)
 
-                                        Toggle("", isOn: Binding(
+                                        AndroidMaterialSwitch(isOn: Binding(
                                             get: { src.enabled },
                                             set: { _ in library.toggleSource(src) }
                                         ))
-                                        .labelsHidden()
-                                        .tint(brandBlue)
+                                        .frame(width: 52, height: 48)
 
                                         Button {
                                             removeTarget = src
@@ -2272,96 +2294,103 @@ struct WebDavSettingsSheet: View {
     @State private var statusMessage = ""
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("https://服务器/目录/", text: $cfg.url)
-                    .font(.system(size: 15))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .padding(12)
-                    .background(pillInactiveColor)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 12) {
+            Text("WebDAV 同步")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(inkColor)
+                .padding(.bottom, 2)
 
-                TextField("用户名", text: $cfg.username)
-                    .font(.system(size: 15))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(12)
-                    .background(pillInactiveColor)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            TextField("https://服务器/目录/", text: $cfg.url)
+                .font(.system(size: 15))
+                .foregroundStyle(inkColor)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .padding(12)
+                .background(pillInactiveColor)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                SecureField("密码 / 应用专用密码", text: $cfg.password)
-                    .font(.system(size: 15))
-                    .padding(12)
-                    .background(pillInactiveColor)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            TextField("用户名", text: $cfg.username)
+                .font(.system(size: 15))
+                .foregroundStyle(inkColor)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(12)
+                .background(pillInactiveColor)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                Toggle("在前台自动同步", isOn: $cfg.enabled)
+            SecureField("密码 / 应用专用密码", text: $cfg.password)
+                .font(.system(size: 15))
+                .foregroundStyle(inkColor)
+                .padding(12)
+                .background(pillInactiveColor)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            HStack {
+                Text("在前台自动同步")
                     .font(.system(size: 15))
                     .foregroundStyle(inkColor)
-                    .tint(brandBlue)
+                Spacer()
+                AndroidMaterialSwitch(isOn: $cfg.enabled)
+            }
+            .padding(.vertical, 2)
 
-                Text("多端填写同一目录；同步收藏和观看进度。" + (statusMessage.isEmpty ? "" : "\n\(statusMessage)"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(statusMessage.contains("失败") || statusMessage.contains("错误") ? errorRedColor : secondaryColor)
-                    .padding(.top, 2)
+            Text("多端填写同一目录；同步收藏和观看进度。" + (statusMessage.isEmpty ? "" : "\n\(statusMessage)"))
+                .font(.system(size: 13))
+                .foregroundStyle(statusMessage.contains("失败") || statusMessage.contains("错误") ? errorRedColor : secondaryColor)
+                .padding(.top, 2)
 
-                HStack(spacing: 12) {
-                    Button {
-                        disconnectSync()
-                    } label: {
-                        Text("断开同步")
-                            .font(.system(size: 14))
-                            .foregroundStyle(library.davConfig.url.isEmpty ? secondaryColor.opacity(0.5) : brandBlue)
-                            .frame(height: 44)
-                            .padding(.horizontal, 8)
-                    }
-                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
-                    .disabled(testing || library.davConfig.url.isEmpty)
-
-                    Spacer()
-
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("关闭")
-                            .font(.system(size: 14))
-                            .foregroundStyle(brandBlue)
-                            .frame(height: 44)
-                            .padding(.horizontal, 10)
-                    }
-                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
-
-                    Button {
-                        saveAndSync()
-                    } label: {
-                        Text(testing ? "同步中…" : "保存并同步")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .frame(height: 42)
-                            .background(brandBlue)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(testing)
+            HStack(spacing: 12) {
+                Button {
+                    disconnectSync()
+                } label: {
+                    Text("断开同步")
+                        .font(.system(size: 14))
+                        .foregroundStyle(library.davConfig.url.isEmpty ? secondaryColor.opacity(0.5) : brandBlue)
+                        .frame(height: 42)
+                        .padding(.horizontal, 8)
                 }
-                .padding(.top, 8)
+                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                .disabled(testing || library.davConfig.url.isEmpty)
 
                 Spacer()
+
+                Button {
+                    dismiss()
+                } label: {
+                    Text("关闭")
+                        .font(.system(size: 14))
+                        .foregroundStyle(brandBlue)
+                        .frame(height: 42)
+                        .padding(.horizontal, 10)
+                }
+                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                Button {
+                    saveAndSync()
+                } label: {
+                    Text(testing ? "同步中…" : "保存并同步")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 42)
+                        .background(brandBlue)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .disabled(testing)
             }
-            .padding(20)
-            .background(Color.white)
-            .navigationTitle("WebDAV 同步")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                cfg = library.davConfig
-                if !cfg.url.isEmpty { cfg.enabled = true }
-                else { cfg.enabled = true }
-            }
+            .padding(.top, 6)
+
+            Spacer(minLength: 0)
         }
-        .presentationDetents([.medium])
+        .padding(20)
+        .background(Color.white)
+        .onAppear {
+            cfg = library.davConfig
+            if cfg.url.isEmpty { cfg.enabled = true }
+        }
+        .presentationDetents([.height(390)])
     }
 
     private func saveAndSync() {

@@ -43,6 +43,7 @@ jobs:
           test -d Payload/Coachpotato.app/LaunchScreen.storyboardc
           plutil -p Payload/Coachpotato.app/Info.plist
           plutil -p Payload/Coachpotato.app/Info.plist | grep -q "UILaunchStoryboardName"
+          ! plutil -p Payload/Coachpotato.app/Info.plist | grep -q "NSAllowsLocalNetworking"
           zip -qry Coachpotato-iOS-Universal.ipa Payload
           ls -lh Coachpotato-iOS-Universal.ipa
 

@@ -507,50 +507,164 @@ final class CatalogService {
         return low.contains(".m3u8") || low.contains(".mp4") || low.contains(".mkv") || low.contains(".webm") || low.contains(".flv")
     }
 
-    // MARK: - WebDAV Sync
+    // MARK: - WebDAV Sync (Compatible with Desktop & Android coachpotato-sync-v1/)
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private struct DavRow: Codable {
+        let kind: String // "f" | "h" | "c"
+        let key: String
+        let title: String
+        let episode: String
+        let seconds: Int
+        let time: Int64
+        let writer: String
+        let deleted: Bool?
+        let source: String?
+        let line: String?
+    }
+
+    private struct DavDocument: Codable {
+        let version: Int
+        let rows: [DavRow]
+        let device: String?
+        let published: Int64?
+    }
+
+    private static func davDeviceId() -> String {
+        let k = "coachpotato_dav_device_id"
+        if let saved = UserDefaults.standard.string(forKey: k), saved.count == 32 { return saved }
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        UserDefaults.standard.set(id, forKey: k)
+        return id
+    }
 
     func syncWebDav(config: WebDavConfig, favorites: [MediaTitle], history: [WatchRecord]) async throws -> (favorites: [MediaTitle], history: [WatchRecord]) {
-        guard config.enabled, let base = URL(string: config.url.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw NSError(domain: "Coachpotato", code: -10, userInfo: [NSLocalizedDescriptionKey: "WebDAV 地址无效"])
+        let rawUrl = config.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard config.enabled, !rawUrl.isEmpty else {
+            throw NSError(domain: "Coachpotato", code: -10, userInfo: [NSLocalizedDescriptionKey: "请先开启并填写 WebDAV 目录地址"])
         }
-        let remoteFile = base.appendingPathComponent("coachpotato-ios-sync.json")
-        let cred = "\(config.username):\(config.password)"
-        let auth = "Basic " + Data(cred.utf8).base64EncodedString()
+        let normalizedBase = rawUrl.hasSuffix("/") ? rawUrl : (rawUrl + "/")
+        guard let rootURL = URL(string: normalizedBase + "coachpotato-sync-v1/") else {
+            throw NSError(domain: "Coachpotato", code: -10, userInfo: [NSLocalizedDescriptionKey: "WebDAV 地址格式无效"])
+        }
 
-        struct Payload: Codable { let favorites: [MediaTitle]; let history: [WatchRecord] }
-        var mergedFav = favorites
-        var mergedHist = history
+        let user = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = config.password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let auth = "Basic " + Data("\(user):\(pass)".utf8).base64EncodedString()
+        let davSession = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { davSession.finishTasksAndInvalidate() }
 
-        var getReq = URLRequest(url: remoteFile)
-        getReq.httpMethod = "GET"
-        getReq.setValue(auth, forHTTPHeaderField: "Authorization")
-        if let (data, resp) = try? await session.data(for: getReq),
-           let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-           let remote = try? JSONDecoder().decode(Payload.self, from: data) {
-            var seenFav = Set(mergedFav.map { TextFormat.titleKey($0.name) })
-            for f in remote.favorites where seenFav.insert(TextFormat.titleKey(f.name)).inserted {
-                mergedFav.append(f)
+        func send(_ method: String, _ url: URL, body: Data? = nil, contentType: String? = nil, extra: [String: String] = [:]) async throws -> (Int, Data) {
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.timeoutInterval = 12
+            req.setValue(auth, forHTTPHeaderField: "Authorization")
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            if let ct = contentType { req.setValue(ct, forHTTPHeaderField: "Content-Type") }
+            for (k, v) in extra { req.setValue(v, forHTTPHeaderField: k) }
+            req.httpBody = body
+            let (data, resp) = try await davSession.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            return (code, data)
+        }
+
+        func fail(_ stage: String, _ code: Int) -> NSError {
+            let msg: String
+            if code == 401 || code == 403 {
+                msg = "WebDAV \(stage)鉴权失败（HTTP \(code)），请检查用户名和应用专用密码（坚果云需用应用密码）"
+            } else if (300...399).contains(code) {
+                msg = "WebDAV \(stage)返回重定向（HTTP \(code)），请填写最终目录地址"
+            } else {
+                msg = "WebDAV \(stage)失败（HTTP \(code)）"
             }
-            var byHist: [String: WatchRecord] = [:]
-            for h in mergedHist { byHist[TextFormat.titleKey(h.title.name)] = h }
-            for h in remote.history {
-                let k = TextFormat.titleKey(h.title.name)
-                if let ex = byHist[k], ex.updatedAt >= h.updatedAt { continue }
-                byHist[k] = h
-            }
-            mergedHist = byHist.values.sorted { $0.updatedAt > $1.updatedAt }
+            return NSError(domain: "Coachpotato", code: code, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
-        let encoded = try JSONEncoder().encode(Payload(favorites: mergedFav, history: mergedHist))
-        var putReq = URLRequest(url: remoteFile)
-        putReq.httpMethod = "PUT"
-        putReq.setValue(auth, forHTTPHeaderField: "Authorization")
-        putReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        putReq.httpBody = encoded
-        let (_, putResp) = try await session.data(for: putReq)
-        if let http = putResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NSError(domain: "Coachpotato", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "WebDAV 写入失败 (HTTP \(http.statusCode))"])
+        let propBody = Data("<propfind xmlns=\"DAV:\"><prop><resourcetype/></prop></propfind>".utf8)
+        var (listCode, listData) = try await send("PROPFIND", rootURL, body: propBody, contentType: "application/xml", extra: ["Depth": "1"])
+        if listCode == 404 {
+            let (mkCode, _) = try await send("MKCOL", rootURL)
+            if ![201, 405, 409].contains(mkCode) { throw fail("创建同步目录", mkCode) }
+            (listCode, listData) = try await send("PROPFIND", rootURL, body: propBody, contentType: "application/xml", extra: ["Depth": "1"])
         }
-        return (mergedFav, mergedHist)
+        guard listCode == 207 else { throw fail("读取同步目录", listCode) }
+
+        // Extract 32-hex .json filenames from PROPFIND XML
+        let xml = String(data: listData, encoding: .utf8) ?? ""
+        let fileRegex = try NSRegularExpression(pattern: #"([a-f0-9]{32}\.json)"#)
+        let nsXml = xml as NSString
+        var fileNames = Set<String>()
+        for m in fileRegex.matches(in: xml, range: NSRange(location: 0, length: nsXml.length)) {
+            fileNames.insert(nsXml.substring(with: m.range(at: 1)))
+        }
+
+        var mergedRows: [String: DavRow] = [:]
+        func absorb(_ row: DavRow) {
+            let id = "\(row.kind):\(row.key)"
+            if let old = mergedRows[id], old.time >= row.time { return }
+            mergedRows[id] = row
+        }
+
+        for name in fileNames.prefix(64) {
+            guard let fileURL = URL(string: name, relativeTo: rootURL)?.absoluteURL else { continue }
+            let (gc, gd) = try await send("GET", fileURL)
+            if gc == 200, let doc = try? JSONDecoder().decode(DavDocument.self, from: gd) {
+                for r in doc.rows { absorb(r) }
+            }
+        }
+
+        let deviceId = Self.davDeviceId()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        for fav in favorites {
+            let k = TextFormat.titleKey(fav.name)
+            guard !k.isEmpty else { continue }
+            let id = "f:\(k)"
+            if mergedRows[id] == nil {
+                absorb(DavRow(kind: "f", key: k, title: fav.name, episode: "", seconds: 0, time: nowMs, writer: deviceId, deleted: false, source: fav.sourceName, line: ""))
+            }
+        }
+        for rec in history {
+            let k = TextFormat.titleKey(rec.title.name)
+            guard !k.isEmpty else { continue }
+            let ts = Int64(rec.updatedAt.timeIntervalSince1970 * 1000)
+            absorb(DavRow(kind: "h", key: k, title: rec.title.name, episode: rec.episodeName, seconds: Int(rec.seconds), time: ts, writer: deviceId, deleted: false, source: rec.title.sourceName, line: rec.lineName))
+        }
+
+        let allRows = mergedRows.values.sorted { "\($0.kind):\($0.key)" < "\($1.kind):\($1.key)" }
+        let outDoc = DavDocument(version: 1, rows: allRows, device: deviceId, published: nowMs)
+        let encoded = try JSONEncoder().encode(outDoc)
+        let ownURL = URL(string: "\(deviceId).json", relativeTo: rootURL)!.absoluteURL
+        let (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+        guard [200, 201, 204].contains(putCode) else { throw fail("写入", putCode) }
+
+        // Rebuild visible favorites & history from merged rows (compatible with Desktop & Android)
+        let clearTime = allRows.filter { $0.kind == "c" }.map(\.time).max() ?? -1
+        let existingFavMap = Dictionary(uniqueKeysWithValues: favorites.map { (TextFormat.titleKey($0.name), $0) })
+        let existingHistMap = Dictionary(uniqueKeysWithValues: history.map { (TextFormat.titleKey($0.title.name), $0) })
+
+        let outFavs: [MediaTitle] = allRows
+            .filter { $0.kind == "f" && ($0.deleted != true) && !$0.title.isEmpty }
+            .sorted { $0.time > $1.time }
+            .map { r in
+                if let ex = existingFavMap[r.key] { return ex }
+                return MediaTitle(key: "sync:\(r.key)", name: r.title, cover: "", note: r.source ?? "", summary: "", sourceName: r.source ?? "")
+            }
+
+        let outHist: [WatchRecord] = allRows
+            .filter { $0.kind == "h" && ($0.deleted != true) && $0.time > clearTime && !$0.title.isEmpty }
+            .sorted { $0.time > $1.time }
+            .prefix(100)
+            .map { r in
+                let baseTitle = existingHistMap[r.key]?.title ?? existingFavMap[r.key] ?? MediaTitle(key: "sync:\(r.key)", name: r.title, cover: "", note: r.source ?? "", summary: "", sourceName: r.source ?? "")
+                return WatchRecord(title: baseTitle, episodeName: r.episode, lineName: r.line ?? "", seconds: Double(r.seconds), duration: existingHistMap[r.key]?.duration ?? 0, updatedAt: Date(timeIntervalSince1970: Double(r.time) / 1000.0))
+            }
+
+        return (outFavs, outHist)
     }
 }

@@ -35,6 +35,8 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Coachpotato.app Payload/
+          ls -la Payload/Coachpotato.app
+          test -d Payload/Coachpotato.app/LaunchScreen.storyboardc
           zip -qry Coachpotato-iOS-Universal.ipa Payload
           ls -lh Coachpotato-iOS-Universal.ipa
 

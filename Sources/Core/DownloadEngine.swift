@@ -9,9 +9,9 @@ final class DownloadEngine: ObservableObject {
 
     private let maxConcurrentTasks = 2
     private let hlsTaskConcurrency = 4
-    private let livePrefetchAhead = 10
-    private let liveMaxCache = 20
-    private let liveConcurrency = 4
+    private let livePrefetchAhead = 6
+    private let liveMaxCache = 18
+    private let liveConcurrency = 3
 
     private let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     private let session: URLSession
@@ -238,7 +238,7 @@ final class DownloadEngine: ObservableObject {
         let close: () -> Void
     }
 
-    func openLiveStream(mediaUrl: String) -> LiveStreamHandle? {
+    func openLiveStream(mediaUrl: String, startSeconds: Double = 0) -> LiveStreamHandle? {
         guard let original = URL(string: mediaUrl) else { return nil }
         lock.lock()
         let existing = backingTasks.first { $0.url == mediaUrl }
@@ -275,7 +275,7 @@ final class DownloadEngine: ObservableObject {
         guard let localURL = URL(string: "http://127.0.0.1:\(port)/live/\(sid)/index.m3u8") else {
             return LiveStreamHandle(url: original, close: {})
         }
-        let liveSession = LivePrefetchSession(engine: self, sid: sid, sourceURL: original)
+        let liveSession = LivePrefetchSession(engine: self, sid: sid, sourceURL: original, startSeconds: startSeconds)
         lock.lock(); liveSessions[sid] = liveSession; lock.unlock()
         liveSession.startResolve()
         return LiveStreamHandle(url: localURL, close: { [weak self] in
@@ -1203,6 +1203,7 @@ final class DownloadEngine: ObservableObject {
         let sid: String
         private weak var engine: DownloadEngine?
         private let sourceURL: URL
+        private let startSeconds: Double
         private let keyCache = KeyCache()
         private let l = NSLock()
         private var cache: [Int: Data] = [:]
@@ -1213,8 +1214,8 @@ final class DownloadEngine: ObservableObject {
         private var playCursor = 0
         private var closed = false
 
-        init(engine: DownloadEngine, sid: String, sourceURL: URL) {
-            self.engine = engine; self.sid = sid; self.sourceURL = sourceURL
+        init(engine: DownloadEngine, sid: String, sourceURL: URL, startSeconds: Double = 0) {
+            self.engine = engine; self.sid = sid; self.sourceURL = sourceURL; self.startSeconds = max(0, startSeconds)
         }
 
         func matchesURL(_ u: URL) -> Bool { sourceURL == u }
@@ -1240,9 +1241,21 @@ final class DownloadEngine: ObservableObject {
         func startResolve() {
             guard let eng = engine else { return }
             let src = sourceURL
-            let task = Task.detached(priority: .utility) { [weak self] () throws -> HlsPlan in
+            let targetSec = startSeconds
+            let task = Task.detached(priority: .userInitiated) { [weak self] () throws -> HlsPlan in
                 let plan = try await eng.resolveHls(url: src)
-                self?.triggerPrefetch(from: 0, plan: plan)
+                var firstIdx = 0
+                if targetSec > 1 {
+                    var acc = 0.0
+                    for (i, s) in plan.segments.enumerated() {
+                        let d = s.duration > 0 ? s.duration : 4.0
+                        if acc + d >= targetSec { firstIdx = i; break }
+                        acc += d
+                    }
+                }
+                if firstIdx < plan.segments.count {
+                    self?.triggerPrefetch(from: firstIdx, plan: plan, maxCount: 1)
+                }
                 return plan
             }
             l.lock(); resolveTask = task; l.unlock()
@@ -1291,8 +1304,9 @@ final class DownloadEngine: ObservableObject {
                 return hit
             }
             l.unlock()
+            let data = try await fetchOrJoin(idx: idx, seg: plan.segments[idx])
             triggerPrefetch(from: idx + 1, plan: plan)
-            return try await fetchOrJoin(idx: idx, seg: plan.segments[idx])
+            return data
         }
 
         private func awaitPlan() async throws -> HlsPlan {
@@ -1302,9 +1316,10 @@ final class DownloadEngine: ObservableObject {
             return try await t.value
         }
 
-        private func triggerPrefetch(from startIdx: Int, plan: HlsPlan) {
+        private func triggerPrefetch(from startIdx: Int, plan: HlsPlan, maxCount: Int? = nil) {
             guard let eng = engine else { return }
-            let end = min(plan.segments.count, startIdx + eng.livePrefetchAhead)
+            let limit = maxCount ?? eng.livePrefetchAhead
+            let end = min(plan.segments.count, startIdx + limit)
             l.lock()
             guard !closed, attachedDownload == nil else { l.unlock(); return }
             let activeCount = inFlight.count

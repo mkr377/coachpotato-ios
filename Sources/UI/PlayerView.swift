@@ -110,6 +110,7 @@ struct PlayerScreen: View {
     @State private var scrubSeconds: Double = 0
     @State private var isSeeking = false
     @State private var seekToken = 0
+    @State private var usedProxyFallback = false
     @State private var playbackRate: Float = 1.0
     @State private var isFullscreen = false
     @State private var showControls = true
@@ -759,8 +760,13 @@ struct PlayerScreen: View {
                 } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                     loadingText = "正在缓冲视频…"
                 } else if item.status == .failed {
-                    loadingText = ""
-                    errorText = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
+                    if !usedProxyFallback, let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1") {
+                        usedProxyFallback = true
+                        playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: true)
+                    } else {
+                        loadingText = ""
+                        errorText = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
+                    }
                 }
             }
             let sec = time.seconds
@@ -874,8 +880,9 @@ struct PlayerScreen: View {
         }
     }
 
-    private func playCurrent(seekTo startSec: Double) {
+    private func playCurrent(seekTo startSec: Double, forceProxy: Bool = false) {
         guard !isClosed, let ep = currentEpisode else { return }
+        if !forceProxy { usedProxyFallback = false }
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
@@ -897,10 +904,15 @@ struct PlayerScreen: View {
         let playURL: URL
         if ep.url.hasPrefix("/") {
             playURL = URL(fileURLWithPath: ep.url)
-        } else if let handle = downloader.openLiveStream(mediaUrl: ep.url) {
+        } else if let localDl = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name),
+                  (localDl.status == "done" || localDl.status == "downloading"),
+                  let localStream = downloader.streamURL(for: localDl.id) {
+            playURL = localStream
+        } else if forceProxy, let handle = downloader.openLiveStream(mediaUrl: ep.url, startSeconds: startSec) {
             liveHandle = handle
             playURL = handle.url
         } else if let u = URL(string: ep.url) {
+            // Direct native AVPlayer streaming for instant first-frame playback (falls back to local proxy automatically if TLS/cert fails)
             playURL = u
         } else {
             errorText = "播放地址无效"
@@ -909,6 +921,8 @@ struct PlayerScreen: View {
         }
 
         let item = AVPlayerItem(url: playURL)
+        item.preferredForwardBufferDuration = 2.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
             guard !isClosed, player.currentItem === item, let l = currentLine else { return }
             saveWatch()
@@ -921,8 +935,7 @@ struct PlayerScreen: View {
             }
         }
         player.replaceCurrentItem(with: item)
-        player.play()
-        player.rate = playbackRate
+        player.playImmediately(atRate: playbackRate)
         isPlaying = true
     }
 

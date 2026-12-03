@@ -458,54 +458,33 @@ struct PlayerScreen: View {
 
                 Spacer()
 
-                HStack(spacing: 8) {
-                    if AVPictureInPictureController.isPictureInPictureSupported() {
-                        Button {
-                            pipController.toggle()
-                        } label: {
-                            Canvas { ctx, sz in
-                                let cx = sz.width / 2, cy = sz.height / 2
-                                let outer = Path(roundedRect: CGRect(x: cx - 8.5, y: cy - 6, width: 17, height: 12), cornerRadius: 2)
-                                ctx.stroke(outer, with: .color(.white), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
-                                let inner = Path(roundedRect: CGRect(x: cx - 0.5, y: cy - 0.2, width: 6.7, height: 4.4), cornerRadius: 1)
-                                ctx.fill(inner, with: .color(.white))
-                            }
-                            .frame(width: 36, height: 28)
-                            .background(Color.black.opacity(0.45))
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .contentShape(Rectangle())
+                Button {
+                    if activeDropdown != nil { activeDropdown = nil; return }
+                    let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+                    activeDropdown = AnchorDropdownState(
+                        items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
+                        selectedId: String(format: "%.3g", playbackRate),
+                        anchorFrame: anchorFrames["player-speed"],
+                        minWidth: 88,
+                        maxHeight: 260,
+                        alignTrailing: true
+                    ) { picked in
+                        if let r = Float(picked) {
+                            playbackRate = r
+                            if isPlaying { player.rate = r }
                         }
-                        .buttonStyle(.plain)
                     }
-
-                    Button {
-                        if activeDropdown != nil { activeDropdown = nil; return }
-                        let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
-                        activeDropdown = AnchorDropdownState(
-                            items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
-                            selectedId: String(format: "%.3g", playbackRate),
-                            anchorFrame: anchorFrames["player-speed"],
-                            minWidth: 88,
-                            maxHeight: 260,
-                            alignTrailing: true
-                        ) { picked in
-                            if let r = Float(picked) {
-                                playbackRate = r
-                                if isPlaying { player.rate = r }
-                            }
-                        }
-                    } label: {
-                        Text(String(format: "%.3gx", playbackRate))
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.black.opacity(0.45))
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-                    .buttonStyle(.plain)
-                    .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
+                } label: {
+                    Text(String(format: "%.3gx", playbackRate))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                 }
+                .buttonStyle(.plain)
+                .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
                 .padding(.top, 10)
                 .padding(.trailing, 12)
             }

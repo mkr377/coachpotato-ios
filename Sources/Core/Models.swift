@@ -99,8 +99,48 @@ enum TextFormat {
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
+        if s.contains("b'") || s.contains("b\"") {
+            s = decodePythonByteLiterals(s)
+        }
         s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Fixes Douban API backend bug where UTF-8 bytes appear literally like `第b'\xe4\xb8\x89'季` -> `第三季`.
+    private static func decodePythonByteLiterals(_ input: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"b(['"])((?:\\x[0-9a-fA-F]{2}|[^'\\])+)\1"#) else {
+            return input
+        }
+        let ns = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return input }
+        var out = input
+        for m in matches.reversed() {
+            let body = ns.substring(with: m.range(at: 2))
+            guard body.contains("\\x") else { continue }
+            var bytes = Data()
+            var idx = body.startIndex
+            while idx < body.endIndex {
+                if body[idx] == "\\",
+                   body.index(after: idx) < body.endIndex,
+                   body[body.index(after: idx)] == "x",
+                   let end = body.index(idx, offsetBy: 4, limitedBy: body.endIndex) {
+                    let hexStart = body.index(idx, offsetBy: 2)
+                    if let b = UInt8(body[hexStart..<end], radix: 16) {
+                        bytes.append(b)
+                        idx = end
+                        continue
+                    }
+                }
+                bytes.append(contentsOf: String(body[idx]).utf8)
+                idx = body.index(after: idx)
+            }
+            if let decoded = String(data: bytes, encoding: .utf8),
+               let swiftRange = Range(m.range, in: out) {
+                out.replaceSubrange(swiftRange, with: decoded)
+            }
+        }
+        return out
     }
 
     static func titleKey(_ raw: String?) -> String {

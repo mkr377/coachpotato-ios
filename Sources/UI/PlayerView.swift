@@ -495,7 +495,7 @@ struct PlayerScreen: View {
             if isScrubbing && durationSeconds > 0 {
                 let cardW: CGFloat = 164
                 let ratio = CGFloat(min(1, max(0, scrubSeconds / max(1, durationSeconds))))
-                let timeW: CGFloat = durationSeconds >= 3600 ? 94 : 76
+                let timeW: CGFloat = durationSeconds >= 3600 ? 86 : 66
                 let sliderStartX: CGFloat = 4 + 48 + timeW + 7
                 let rightButtonsW: CGFloat = (wide || isFullscreen) ? (48 + 48 + 11) : (48 + 11)
                 let trackW = max(1, width - sliderStartX - rightButtonsW)
@@ -558,11 +558,19 @@ struct PlayerScreen: View {
             }
             .buttonStyle(.plain)
 
-            Text("\(TextFormat.clock(isScrubbing ? scrubSeconds : currentSeconds)) / \(TextFormat.clock(durationSeconds))")
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .frame(width: durationSeconds >= 3600 ? 94 : 76, alignment: .leading)
+            let maxTimeTemplate = (durationSeconds >= 3600 ? "0:00:00 / " : "00:00 / ") + TextFormat.clock(durationSeconds)
+            ZStack(alignment: .leading) {
+                Text(maxTimeTemplate)
+                    .font(.system(size: 11).monospacedDigit())
+                    .lineLimit(1)
+                    .hidden()
+                Text("\(TextFormat.clock(isScrubbing ? scrubSeconds : currentSeconds)) / \(TextFormat.clock(durationSeconds))")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.trailing, 2)
 
             AndroidSeekBar(
                 current: isScrubbing ? scrubSeconds : (durationSeconds > 0 ? currentSeconds : 0),

@@ -108,6 +108,8 @@ struct PlayerScreen: View {
     @State private var pendingResumeSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var scrubSeconds: Double = 0
+    @State private var isSeeking = false
+    @State private var seekToken = 0
     @State private var playbackRate: Float = 1.0
     @State private var isFullscreen = false
     @State private var showControls = true
@@ -773,7 +775,7 @@ struct PlayerScreen: View {
                 }
             }
             let sec = time.seconds
-            if sec.isFinite && !isScrubbing && durationSeconds > 0 && pendingResumeSeconds <= 0 {
+            if sec.isFinite && !isScrubbing && !isSeeking && durationSeconds > 0 && pendingResumeSeconds <= 0 {
                 currentSeconds = max(0, sec)
             }
             isPlaying = player.timeControlStatus != .paused
@@ -906,6 +908,8 @@ struct PlayerScreen: View {
         loadingText = "正在缓冲视频…"
         durationSeconds = 0
         currentSeconds = 0
+        isSeeking = false
+        seekToken += 1
         pendingResumeSeconds = startSec > 1 ? startSec : 0
 
         let playURL: URL
@@ -943,7 +947,16 @@ struct PlayerScreen: View {
     private func seekTo(_ sec: Double) {
         let clamped = max(0, min(durationSeconds, sec))
         currentSeconds = clamped
-        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        isSeeking = true
+        seekToken += 1
+        let token = seekToken
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            DispatchQueue.main.async {
+                if seekToken == token {
+                    isSeeking = false
+                }
+            }
+        }
     }
 
     private func saveWatch() {

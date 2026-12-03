@@ -28,7 +28,7 @@ final class CatalogService {
     private let session: URLSession
     private let posterCache = NSCache<NSString, NSString>()
     private let ua = "Coachpotato/0.5.6"
-    private let doubanApiUA = "Mozilla/5.0 (Linux; Android) Coachpotato/0.5.6"
+    private let doubanApiUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     private let doubanApiReferer = "https://m.douban.com/tv/"
 
     private init() {
@@ -78,31 +78,36 @@ final class CatalogService {
         let y = (year.isEmpty || year == "全部年份") ? "" : year
         let filtered = !a.isEmpty || !y.isEmpty
 
-        let url: URL
         if !filtered {
-            url = URL(string: "https://m.douban.com/rexxar/api/v2/subject_collection/\(channel.kind)/items?start=\(start)&count=30")!
-        } else {
-            let endpoint = channel == .movie ? "movie" : "tv"
-            var catPairs: [String] = []
-            var tagList: [String] = []
-            if channel == .show { catPairs.append("\"形式\":\"综艺\""); tagList.append("综艺") }
-            else if channel == .documentary { catPairs.append("\"形式\":\"纪录片\""); tagList.append("纪录片") }
-            if !a.isEmpty { catPairs.append("\"地区\":\"\(a)\""); tagList.append(a) }
-            if !y.isEmpty { tagList.append(y) }
-            let cats = "{\(catPairs.joined(separator: ","))}"
-            let tags = tagList.joined(separator: ",")
-            var comp = URLComponents(string: "https://m.douban.com/rexxar/api/v2/\(endpoint)/recommend")!
-            comp.queryItems = [
-                URLQueryItem(name: "refresh", value: "0"),
-                URLQueryItem(name: "start", value: "\(start)"),
-                URLQueryItem(name: "count", value: "30"),
-                URLQueryItem(name: "selected_categories", value: cats),
-                URLQueryItem(name: "uncollect", value: "false"),
-                URLQueryItem(name: "tags", value: tags)
-            ]
-            url = comp.url!
+            let collectionURL = URL(string: "https://m.douban.com/rexxar/api/v2/subject_collection/\(channel.kind)/items?start=\(start)&count=30")!
+            let page = try await fetchDoubanHotURL(collectionURL, arrayKey: "subject_collection_items", start: start)
+            if !page.items.isEmpty {
+                return page
+            }
         }
 
+        let endpoint = channel == .movie ? "movie" : "tv"
+        var catPairs: [String] = []
+        var tagList: [String] = []
+        if channel == .show { catPairs.append("\"形式\":\"综艺\""); tagList.append("综艺") }
+        else if channel == .documentary { catPairs.append("\"形式\":\"纪录片\""); tagList.append("纪录片") }
+        if !a.isEmpty { catPairs.append("\"地区\":\"\(a)\""); tagList.append(a) }
+        if !y.isEmpty { tagList.append(y) }
+        let cats = "{\(catPairs.joined(separator: ","))}"
+        let tags = tagList.joined(separator: ",")
+        var comp = URLComponents(string: "https://m.douban.com/rexxar/api/v2/\(endpoint)/recommend")!
+        comp.queryItems = [
+            URLQueryItem(name: "refresh", value: "0"),
+            URLQueryItem(name: "start", value: "\(start)"),
+            URLQueryItem(name: "count", value: "30"),
+            URLQueryItem(name: "selected_categories", value: cats),
+            URLQueryItem(name: "uncollect", value: "false"),
+            URLQueryItem(name: "tags", value: tags)
+        ]
+        return try await fetchDoubanHotURL(comp.url!, arrayKey: "items", start: start)
+    }
+
+    private func fetchDoubanHotURL(_ url: URL, arrayKey: String, start: Int) async throws -> HotPageResult {
         var req = URLRequest(url: url)
         req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
         req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
@@ -111,7 +116,10 @@ final class CatalogService {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return HotPageResult(items: [], nextStart: start, hasMore: false)
         }
-        let rows = (filtered ? root["items"] : root["subject_collection_items"]) as? [[String: Any]] ?? []
+        let rows = (root[arrayKey] as? [[String: Any]])
+            ?? (root["items"] as? [[String: Any]])
+            ?? (root["subject_collection_items"] as? [[String: Any]])
+            ?? []
         var out: [MediaTitle] = []
         var seen = Set<String>()
         for o in rows.prefix(60) {
@@ -695,7 +703,13 @@ final class CatalogService {
         return id
     }
 
-    func syncWebDav(config: WebDavConfig, favorites: [MediaTitle], history: [WatchRecord]) async throws -> (favorites: [MediaTitle], history: [WatchRecord]) {
+    func syncWebDav(
+        config: WebDavConfig,
+        favorites: [MediaTitle],
+        history: [WatchRecord],
+        historyClearedAt: Int64 = 0,
+        deletedFavorites: [DeletedFavTombstone] = []
+    ) async throws -> (favorites: [MediaTitle], history: [WatchRecord]) {
         let rawUrl = config.url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard config.enabled, !rawUrl.isEmpty else {
             throw NSError(domain: "Coachpotato", code: -10, userInfo: [NSLocalizedDescriptionKey: "请先开启并填写 WebDAV 目录地址"])
@@ -799,11 +813,17 @@ final class CatalogService {
                 absorb(DavRow(kind: "f", key: k, title: fav.name, episode: "", seconds: 0, time: nowMs, writer: deviceId, deleted: false, source: fav.sourceName, line: ""))
             }
         }
+        for del in deletedFavorites where !del.key.isEmpty && !del.title.isEmpty {
+            absorb(DavRow(kind: "f", key: del.key, title: del.title, episode: "", seconds: 0, time: del.time, writer: deviceId, deleted: true, source: "", line: ""))
+        }
         for rec in history {
             let k = TextFormat.titleKey(rec.title.name)
             guard !k.isEmpty else { continue }
             let ts = Int64(rec.updatedAt.timeIntervalSince1970 * 1000)
             absorb(DavRow(kind: "h", key: k, title: rec.title.name, episode: rec.episodeName, seconds: Int(rec.seconds), time: ts, writer: deviceId, deleted: false, source: rec.title.sourceName, line: rec.lineName))
+        }
+        if historyClearedAt > 0 {
+            absorb(DavRow(kind: "c", key: "history", title: "", episode: "", seconds: 0, time: historyClearedAt, writer: deviceId, deleted: false, source: "", line: ""))
         }
 
         let allRows = mergedRows.values.sorted { "\($0.kind):\($0.key)" < "\($1.kind):\($1.key)" }

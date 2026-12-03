@@ -90,28 +90,74 @@ struct RootTabView: View {
         .ignoresSafeArea(edges: .bottom)
         .onChange(of: scenePhase) { phase in
             if phase == .active {
-                autoSyncIfNeeded()
+                autoSyncIfNeeded(force: false)
+            } else if phase == .background {
+                syncOnBackgroundExit()
             }
         }
         .onAppear {
-            autoSyncIfNeeded()
+            autoSyncIfNeeded(force: true)
         }
     }
 
-    private func autoSyncIfNeeded() {
+    private func autoSyncIfNeeded(force: Bool) {
         guard library.davConfig.enabled,
               !library.davConfig.url.isEmpty,
-              Date().timeIntervalSince(lastAutoSync) >= 60 else { return }
+              force || Date().timeIntervalSince(lastAutoSync) >= 15 else { return }
         lastAutoSync = Date()
+        let cfg = library.davConfig
+        let favs = library.favorites
+        let hist = library.history
+        let clearedAt = library.historyClearedAt
+        let delFavs = library.deletedFavorites
         Task {
             if let res = try? await CatalogService.shared.syncWebDav(
-                config: library.davConfig,
-                favorites: library.favorites,
-                history: library.history
+                config: cfg,
+                favorites: favs,
+                history: hist,
+                historyClearedAt: clearedAt,
+                deletedFavorites: delFavs
             ) {
                 await MainActor.run {
                     library.applySync(favorites: res.favorites, history: res.history)
                     library.davStatus = ""
+                }
+            }
+        }
+    }
+
+    private func syncOnBackgroundExit() {
+        guard library.davConfig.enabled, !library.davConfig.url.isEmpty else { return }
+        lastAutoSync = Date()
+        let cfg = library.davConfig
+        let favs = library.favorites
+        let hist = library.history
+        let clearedAt = library.historyClearedAt
+        let delFavs = library.deletedFavorites
+        var bgId: UIBackgroundTaskIdentifier = .invalid
+        bgId = UIApplication.shared.beginBackgroundTask(withName: "CoachpotatoExitSync") {
+            if bgId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgId)
+                bgId = .invalid
+            }
+        }
+        Task {
+            if let res = try? await CatalogService.shared.syncWebDav(
+                config: cfg,
+                favorites: favs,
+                history: hist,
+                historyClearedAt: clearedAt,
+                deletedFavorites: delFavs
+            ) {
+                await MainActor.run {
+                    library.applySync(favorites: res.favorites, history: res.history)
+                    library.davStatus = ""
+                }
+            }
+            await MainActor.run {
+                if bgId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgId)
+                    bgId = .invalid
                 }
             }
         }

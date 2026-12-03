@@ -82,6 +82,12 @@ struct WebDavConfig: Codable, Equatable {
     var enabled: Bool = false
 }
 
+struct DeletedFavTombstone: Codable, Hashable {
+    var key: String
+    var title: String
+    var time: Int64
+}
+
 enum TextFormat {
     static func plain(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
@@ -171,6 +177,8 @@ final class LibraryStore: ObservableObject {
     @Published var davConfig: WebDavConfig = WebDavConfig()
     @Published var davStatus: String = "未配置 WebDAV"
     @Published var searchStopCount: Int = 5
+    var historyClearedAt: Int64 = 0
+    var deletedFavorites: [DeletedFavTombstone] = []
 
     private let dir: URL
     private let diskQueue = DispatchQueue(label: "coachpotato.library.io", qos: .utility)
@@ -199,6 +207,8 @@ final class LibraryStore: ObservableObject {
         if UserDefaults.standard.object(forKey: "search_stop_count") != nil {
             searchStopCount = UserDefaults.standard.integer(forKey: "search_stop_count")
         }
+        historyClearedAt = Int64(UserDefaults.standard.double(forKey: "history_cleared_at"))
+        deletedFavorites = read("deleted_favorites.json") ?? []
     }
 
     func setSearchStopCount(_ count: Int) {
@@ -256,12 +266,22 @@ final class LibraryStore: ObservableObject {
 
     func toggleFavorite(_ title: MediaTitle) {
         let wk = TextFormat.titleKey(title.name)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if let idx = favorites.firstIndex(where: { TextFormat.titleKey($0.name) == wk }) {
-            favorites.remove(at: idx)
+            let removed = favorites.remove(at: idx)
+            if !wk.isEmpty {
+                deletedFavorites.removeAll { $0.key == wk }
+                deletedFavorites.append(DeletedFavTombstone(key: wk, title: removed.name, time: nowMs))
+                if deletedFavorites.count > 200 { deletedFavorites = Array(deletedFavorites.suffix(200)) }
+                write(deletedFavorites, to: "deleted_favorites.json")
+            }
         } else {
+            deletedFavorites.removeAll { $0.key == wk }
+            write(deletedFavorites, to: "deleted_favorites.json")
             favorites.insert(title, at: 0)
         }
         write(favorites, to: "favorites.json")
+        triggerAutoSyncIfEnabled()
     }
 
     func rememberWatch(title: MediaTitle, episodeName: String, lineName: String, seconds: Double, duration: Double) {
@@ -276,6 +296,32 @@ final class LibraryStore: ObservableObject {
     func clearHistory() {
         history.removeAll()
         write(history, to: "history.json")
+        historyClearedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        UserDefaults.standard.set(Double(historyClearedAt), forKey: "history_cleared_at")
+        triggerAutoSyncIfEnabled()
+    }
+
+    func triggerAutoSyncIfEnabled() {
+        guard davConfig.enabled, !davConfig.url.isEmpty else { return }
+        let cfg = davConfig
+        let favs = favorites
+        let hist = history
+        let clearedAt = historyClearedAt
+        let delFavs = deletedFavorites
+        Task {
+            if let res = try? await CatalogService.shared.syncWebDav(
+                config: cfg,
+                favorites: favs,
+                history: hist,
+                historyClearedAt: clearedAt,
+                deletedFavorites: delFavs
+            ) {
+                await MainActor.run {
+                    self.applySync(favorites: res.favorites, history: res.history)
+                    self.davStatus = ""
+                }
+            }
+        }
     }
 
     func addSearchHistory(_ keyword: String) {

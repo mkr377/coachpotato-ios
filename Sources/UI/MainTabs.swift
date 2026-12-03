@@ -1575,7 +1575,13 @@ struct FavoritesTabView: View {
     private func syncNow() async {
         syncing = true
         do {
-            let res = try await CatalogService.shared.syncWebDav(config: library.davConfig, favorites: library.favorites, history: library.history)
+            let res = try await CatalogService.shared.syncWebDav(
+                config: library.davConfig,
+                favorites: library.favorites,
+                history: library.history,
+                historyClearedAt: library.historyClearedAt,
+                deletedFavorites: library.deletedFavorites
+            )
             await MainActor.run {
                 library.applySync(favorites: res.favorites, history: res.history)
                 library.davStatus = ""
@@ -2496,7 +2502,13 @@ struct WebDavSettingsSheet: View {
         statusMessage = "正在加载云端数据…"
         Task {
             do {
-                let res = try await CatalogService.shared.syncWebDav(config: next, favorites: library.favorites, history: library.history)
+                let res = try await CatalogService.shared.syncWebDav(
+                    config: next,
+                    favorites: library.favorites,
+                    history: library.history,
+                    historyClearedAt: library.historyClearedAt,
+                    deletedFavorites: library.deletedFavorites
+                )
                 await MainActor.run {
                     library.applySync(favorites: res.favorites, history: res.history)
                     library.davStatus = ""

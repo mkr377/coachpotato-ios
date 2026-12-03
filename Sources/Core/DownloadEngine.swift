@@ -24,6 +24,7 @@ final class DownloadEngine: ObservableObject {
     private var canceledIds: Set<String> = []
     private var activeJobs: [String: Task<Void, Never>] = [:]
     private var hlsSessions: [String: HlsDownloadSession] = [:]
+    private var offlineIndices: [String: OfflineHlsIndex] = [:]
     private var liveSessions: [String: LivePrefetchSession] = [:]
     private var directUrls: [String: URL] = [:]
     private var lastPublishTime: TimeInterval = 0
@@ -193,6 +194,7 @@ final class DownloadEngine: ObservableObject {
         }
         let job = activeJobs.removeValue(forKey: id)
         let hs = hlsSessions.removeValue(forKey: id)
+        offlineIndices.removeValue(forKey: id)
         lock.unlock()
 
         hs?.cancelAllWaiters()
@@ -213,10 +215,17 @@ final class DownloadEngine: ObservableObject {
     func streamURL(for taskId: String) -> URL? {
         guard let t = findById(taskId) else { return nil }
         if t.status == "done" && FileManager.default.fileExists(atPath: t.filePath) {
+            // iOS AVPlayer cannot open local file:// .ts directly; wrap via local 127.0.0.1 HLS VOD proxy
+            if t.filePath.lowercased().hasSuffix(".ts") {
+                let port = waitForProxyPortBriefly()
+                if port > 0 {
+                    return URL(string: "http://127.0.0.1:\(port)/offline/\(t.id)/index.m3u8")
+                }
+            }
             return URL(fileURLWithPath: t.filePath)
         }
         guard t.status == "downloading" || t.status == "queued" else { return nil }
-        let port = currentProxyPort()
+        let port = waitForProxyPortBriefly()
         guard port > 0 else { return URL(string: t.url) }
         if isM3u8(t.url) {
             return URL(string: "http://127.0.0.1:\(port)/hls/\(t.id)/index.m3u8")
@@ -235,8 +244,9 @@ final class DownloadEngine: ObservableObject {
         let existing = backingTasks.first { $0.url == mediaUrl }
         lock.unlock()
         if let ex = existing {
-            if ex.status == "done" && FileManager.default.fileExists(atPath: ex.filePath) {
-                return LiveStreamHandle(url: URL(fileURLWithPath: ex.filePath), close: {})
+            if ex.status == "done" && FileManager.default.fileExists(atPath: ex.filePath),
+               let u = streamURL(for: ex.id) {
+                return LiveStreamHandle(url: u, close: {})
             }
             if ex.status == "downloading", let live = streamURL(for: ex.id) {
                 return LiveStreamHandle(url: live, close: {})
@@ -245,7 +255,7 @@ final class DownloadEngine: ObservableObject {
         guard original.host != "127.0.0.1", original.host != "localhost", !original.isFileURL else {
             return LiveStreamHandle(url: original, close: {})
         }
-        let port = currentProxyPort()
+        let port = waitForProxyPortBriefly()
         guard port > 0 else {
             return LiveStreamHandle(url: original, close: {})
         }
@@ -995,6 +1005,141 @@ final class DownloadEngine: ObservableObject {
             cursor += Int64(data.count)
         }
         hs.markMerged(path: item.filePath, initLen: initLen, offsets: offsets, lengths: lengths)
+        let durations = plan.segments.map { $0.duration > 0 ? $0.duration : 4.0 }
+        let offlineIdx = OfflineHlsIndex(initLength: initLen, offsets: offsets, lengths: lengths, durations: durations)
+        lock.lock(); offlineIndices[item.id] = offlineIdx; lock.unlock()
+        if let idxData = try? JSONEncoder().encode(offlineIdx) {
+            try? Self.writeFast(idxData, to: URL(fileURLWithPath: item.filePath + ".idx"))
+        }
+    }
+
+    struct OfflineHlsIndex: Codable {
+        let initLength: Int64
+        let offsets: [Int64]
+        let lengths: [Int]
+        let durations: [Double]
+
+        func buildPlaylist(taskId: String) -> String {
+            var maxDur = 4.0
+            for d in durations where d > maxDur { maxDur = d }
+            var out = "#EXTM3U\n"
+            out += initLength > 0 ? "#EXT-X-VERSION:7\n" : "#EXT-X-VERSION:3\n"
+            out += "#EXT-X-TARGETDURATION:\(max(1, Int(ceil(maxDur))))\n"
+            out += "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+            if initLength > 0 { out += "#EXT-X-MAP:URI=\"/offline/\(taskId)/init.mp4\"\n" }
+            for i in 0..<offsets.count {
+                let d = i < durations.count && durations[i] > 0 ? durations[i] : 4.0
+                out += String(format: "#EXTINF:%.3f,\n/offline/%@/seg/%d.ts\n", d, taskId, i)
+            }
+            out += "#EXT-X-ENDLIST\n"
+            return out
+        }
+    }
+
+    /// Returns cached segment bytes if currently in memory (live playback) or already on disk (download/offline).
+    func cachedSegmentData(forMediaURL mediaURL: String, segmentIndex idx: Int) -> Data? {
+        guard idx >= 0 else { return nil }
+        if let u = URL(string: mediaURL) {
+            lock.lock()
+            let live = liveSessions.values.first { $0.matchesURL(u) }
+            let task = backingTasks.first { $0.url == mediaURL }
+            let hs = task.flatMap { hlsSessions[$0.id] }
+            lock.unlock()
+            if let hit = live?.cachedSegment(idx) { return hit }
+            if let hs, hs.isDone(idx), let d = try? Data(contentsOf: hs.segURL(idx)), !d.isEmpty { return d }
+            if let task, task.status == "done", task.filePath.lowercased().hasSuffix(".ts"),
+               let offIdx = loadOrBuildOfflineIndex(for: task),
+               idx < offIdx.offsets.count {
+                return try? Self.readSlice(path: task.filePath, offset: offIdx.offsets[idx], length: offIdx.lengths[idx])
+            }
+        }
+        return nil
+    }
+
+    private func loadOrBuildOfflineIndex(for task: DownloadTaskItem) -> OfflineHlsIndex? {
+        lock.lock()
+        if let cached = offlineIndices[task.id] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let idxPath = task.filePath + ".idx"
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: idxPath)),
+           let decoded = try? JSONDecoder().decode(OfflineHlsIndex.self, from: data),
+           !decoded.offsets.isEmpty {
+            lock.lock(); offlineIndices[task.id] = decoded; lock.unlock()
+            return decoded
+        }
+
+        // Fallback for previously downloaded .ts files without .idx: slice on 188-byte MPEG-TS packet boundaries (preferring PAT PID 0)
+        guard let built = Self.buildLegacyTsIndex(filePath: task.filePath) else { return nil }
+        lock.lock(); offlineIndices[task.id] = built; lock.unlock()
+        if let encoded = try? JSONEncoder().encode(built) {
+            try? Self.writeFast(encoded, to: URL(fileURLWithPath: idxPath))
+        }
+        return built
+    }
+
+    private static func buildLegacyTsIndex(filePath: String) -> OfflineHlsIndex? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: filePath),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
+              fileSize >= 188,
+              let fh = try? FileHandle(forReadingFrom: URL(fileURLWithPath: filePath)) else { return nil }
+        defer { try? fh.close() }
+
+        // Find first valid 0x47 MPEG-TS sync byte
+        let probe = fh.readData(ofLength: min(Int(fileSize), 4096))
+        var syncOff: Int64 = 0
+        for i in 0..<max(1, probe.count - 376) {
+            if probe[i] == 0x47 && probe[i + 188] == 0x47 && probe[i + 376] == 0x47 {
+                syncOff = Int64(i)
+                break
+            }
+        }
+
+        let targetChunk: Int64 = 1_504_000 // ~1.5 MB (exact multiple of 188: 8000 packets)
+        var offsets: [Int64] = []
+        var lengths: [Int] = []
+        var durations: [Double] = []
+
+        var cur = syncOff
+        while cur < fileSize {
+            var next = min(fileSize, cur + targetChunk)
+            if next < fileSize {
+                // Snap backward/forward slightly to a 188-byte packet boundary
+                let aligned = syncOff + ((next - syncOff) / 188) * 188
+                next = max(cur + 188, aligned)
+                // Scan up to 128 KB around boundary for a PAT packet (PID 0x0000) to align cleanly with segment/keyframe starts
+                let scanStart = next
+                let scanLen = Int(min(131072, fileSize - scanStart))
+                if scanLen >= 188 {
+                    try? fh.seek(toOffset: UInt64(scanStart))
+                    let buf = fh.readData(ofLength: scanLen)
+                    var pos = 0
+                    while pos + 188 <= buf.count {
+                        if buf[pos] == 0x47 {
+                            let pid = ((Int(buf[pos + 1]) & 0x1F) << 8) | Int(buf[pos + 2])
+                            if pid == 0 {
+                                next = scanStart + Int64(pos)
+                                break
+                            }
+                            pos += 188
+                        } else {
+                            pos += 1
+                        }
+                    }
+                }
+            }
+            let len = Int(next - cur)
+            if len <= 0 { break }
+            offsets.append(cur)
+            lengths.append(len)
+            durations.append(5.0)
+            cur = next
+        }
+        guard !offsets.isEmpty else { return nil }
+        return OfflineHlsIndex(initLength: 0, offsets: offsets, lengths: lengths, durations: durations)
     }
 
     // MARK: - In-Memory Multi-Threaded Online Playback Prefetch Session
@@ -1018,6 +1163,11 @@ final class DownloadEngine: ObservableObject {
         }
 
         func matchesURL(_ u: URL) -> Bool { sourceURL == u }
+
+        func cachedSegment(_ idx: Int) -> Data? {
+            l.lock(); defer { l.unlock() }
+            return cache[idx]
+        }
 
         /// Stops duplicate live prefetch workers and delegates future playback segment reads directly to `hs`.
         func handOffToDownload(_ hs: HlsDownloadSession) -> [Int: Data] {
@@ -1183,6 +1333,17 @@ final class DownloadEngine: ObservableObject {
         return p
     }
 
+    private func waitForProxyPortBriefly() -> UInt16 {
+        let p = currentProxyPort()
+        if p > 0 { return p }
+        for _ in 0..<25 {
+            Thread.sleep(forTimeInterval: 0.01)
+            let now = currentProxyPort()
+            if now > 0 { return now }
+        }
+        return currentProxyPort()
+    }
+
     private func startProxyAsync() {
         proxyQueue.async { [weak self] in
             guard let self else { return }
@@ -1275,6 +1436,28 @@ final class DownloadEngine: ObservableObject {
                 } else if segs.count == 4, segs[2] == "seg", segs[3].hasSuffix(".ts"),
                           let idx = Int(segs[3].dropLast(3)) {
                     let d = try await hs.getOrFetch(idx, prioritizeAhead: true)
+                    sendHTTP(conn, code: 200, type: "video/mp2t", body: method == "HEAD" ? Data() : d, lenOverride: d.count)
+                } else {
+                    sendHTTP(conn, code: 404, type: "text/plain", body: Data())
+                }
+            } else if segs[0] == "offline" {
+                let taskId = segs[1]
+                guard let task = findById(taskId),
+                      FileManager.default.fileExists(atPath: task.filePath),
+                      let offIdx = loadOrBuildOfflineIndex(for: task) else {
+                    sendHTTP(conn, code: 404, type: "text/plain", body: Data())
+                    return
+                }
+                if segs[2] == "index.m3u8" {
+                    let body = Data(offIdx.buildPlaylist(taskId: taskId).utf8)
+                    sendHTTP(conn, code: 200, type: "application/vnd.apple.mpegurl", body: method == "HEAD" ? Data() : body, lenOverride: body.count)
+                } else if segs[2] == "init.mp4", offIdx.initLength > 0 {
+                    let d = try Self.readSlice(path: task.filePath, offset: 0, length: Int(offIdx.initLength))
+                    sendHTTP(conn, code: 200, type: "video/mp4", body: method == "HEAD" ? Data() : d, lenOverride: d.count)
+                } else if segs.count == 4, segs[2] == "seg", segs[3].hasSuffix(".ts"),
+                          let idx = Int(segs[3].dropLast(3)),
+                          idx >= 0 && idx < offIdx.offsets.count {
+                    let d = try Self.readSlice(path: task.filePath, offset: offIdx.offsets[idx], length: offIdx.lengths[idx])
                     sendHTTP(conn, code: 200, type: "video/mp2t", body: method == "HEAD" ? Data() : d, lenOverride: d.count)
                 } else {
                     sendHTTP(conn, code: 404, type: "text/plain", body: Data())
@@ -1527,6 +1710,7 @@ final class DownloadEngine: ObservableObject {
     private func deletePartialFiles(for path: String) {
         try? FileManager.default.removeItem(atPath: path + ".part")
         try? FileManager.default.removeItem(atPath: path + ".segs")
+        try? FileManager.default.removeItem(atPath: path + ".idx")
     }
 
     private func taskKey(_ title: String, _ ep: String) -> String { "\(TextFormat.titleKey(title))|\(TextFormat.titleKey(ep))" }

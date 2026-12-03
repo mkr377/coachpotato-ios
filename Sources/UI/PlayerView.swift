@@ -516,7 +516,8 @@ struct PlayerScreen: View {
             if isScrubbing && durationSeconds > 0 {
                 let cardW: CGFloat = 164
                 let ratio = CGFloat(min(1, max(0, scrubSeconds / max(1, durationSeconds))))
-                let sliderStartX: CGFloat = 4 + 48 + 78 + 7
+                let timeW: CGFloat = durationSeconds >= 3600 ? 94 : 76
+                let sliderStartX: CGFloat = 4 + 48 + timeW + 7
                 let rightButtonsW: CGFloat = (wide || isFullscreen) ? (48 + 48 + 11) : (48 + 11)
                 let trackW = max(1, width - sliderStartX - rightButtonsW)
                 let desiredCenter = previewFromSlider ? (sliderStartX + ratio * trackW) : (width / 2.0)
@@ -582,8 +583,7 @@ struct PlayerScreen: View {
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.white)
                 .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, 4)
+                .frame(width: durationSeconds >= 3600 ? 94 : 76, alignment: .leading)
 
             AndroidSeekBar(
                 current: isScrubbing ? scrubSeconds : (durationSeconds > 0 ? currentSeconds : 0),

@@ -91,6 +91,7 @@ final class CatalogService {
         var tagList: [String] = []
         if channel == .show { catPairs.append("\"形式\":\"综艺\""); tagList.append("综艺") }
         else if channel == .documentary { catPairs.append("\"形式\":\"纪录片\""); tagList.append("纪录片") }
+        else if channel == .tv { catPairs.append("\"形式\":\"电视剧\""); tagList.append("电视剧") }
         if !a.isEmpty { catPairs.append("\"地区\":\"\(a)\""); tagList.append(a) }
         if !y.isEmpty { tagList.append(y) }
         let cats = "{\(catPairs.joined(separator: ","))}"
@@ -123,6 +124,7 @@ final class CatalogService {
         var out: [MediaTitle] = []
         var seen = Set<String>()
         for o in rows.prefix(60) {
+            if let rowType = o["type"] as? String, !rowType.isEmpty, rowType != "tv", rowType != "movie" { continue }
             let id = "\(o["id"] ?? "")"
             let name = TextFormat.plain(o["title"] as? String)
             guard !id.isEmpty, !name.isEmpty, seen.insert(id).inserted else { continue }

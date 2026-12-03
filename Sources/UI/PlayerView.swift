@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 import MediaPlayer
 
 struct PlayerLaunch: Identifiable, Hashable {
@@ -15,8 +16,51 @@ struct PlayerLaunch: Identifiable, Hashable {
     var resumeLineName: String = ""
 }
 
+/// Manages native iOS Picture-in-Picture (PiP) without causing SwiftUI view tree invalidations.
+final class PlayerPiPController: NSObject, AVPictureInPictureControllerDelegate {
+    private weak var attachedLayer: AVPlayerLayer?
+    private var pip: AVPictureInPictureController?
+
+    func attach(to layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if attachedLayer === layer, pip != nil { return }
+        attachedLayer = layer
+        guard let ctrl = AVPictureInPictureController(playerLayer: layer) else { return }
+        ctrl.delegate = self
+        ctrl.canStartPictureInPictureAutomaticallyFromInline = true
+        self.pip = ctrl
+    }
+
+    func toggle() {
+        guard let pip else { return }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else if pip.isPictureInPicturePossible {
+            pip.startPictureInPicture()
+        }
+    }
+
+    func stopIfActive() {
+        if let pip, pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        }
+    }
+
+    func release() {
+        stopIfActive()
+        pip?.delegate = nil
+        pip = nil
+        attachedLayer = nil
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+}
+
 struct AVPlayerSurfaceView: UIViewRepresentable {
     let player: AVPlayer
+    let pipController: PlayerPiPController
 
     final class PlayerContainerView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -28,6 +72,7 @@ struct AVPlayerSurfaceView: UIViewRepresentable {
         v.backgroundColor = .black
         v.playerLayer.videoGravity = .resizeAspect
         v.playerLayer.player = player
+        pipController.attach(to: v.playerLayer)
         return v
     }
 
@@ -35,6 +80,7 @@ struct AVPlayerSurfaceView: UIViewRepresentable {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
         }
+        pipController.attach(to: uiView.playerLayer)
     }
 }
 
@@ -48,6 +94,7 @@ struct PlayerScreen: View {
     private let downloader = DownloadEngine.shared
 
     @State private var player = AVPlayer()
+    @State private var pipController = PlayerPiPController()
     @State private var liveHandle: DownloadEngine.LiveStreamHandle?
     @State private var lines: [MediaLine] = []
     @State private var lineIndex = 0
@@ -318,7 +365,7 @@ struct PlayerScreen: View {
     @ViewBuilder
     private func videoBox(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
         ZStack(alignment: .topLeading) {
-            AVPlayerSurfaceView(player: player)
+            AVPlayerSurfaceView(player: player, pipController: pipController)
                 .frame(width: width, height: height)
 
             // Gesture overlay (middle double-tap play/pause, horizontal seek, left brightness, right volume)
@@ -409,33 +456,54 @@ struct PlayerScreen: View {
 
                 Spacer()
 
-                Button {
-                    if activeDropdown != nil { activeDropdown = nil; return }
-                    let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
-                    activeDropdown = AnchorDropdownState(
-                        items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
-                        selectedId: String(format: "%.3g", playbackRate),
-                        anchorFrame: anchorFrames["player-speed"],
-                        minWidth: 88,
-                        maxHeight: 260,
-                        alignTrailing: true
-                    ) { picked in
-                        if let r = Float(picked) {
-                            playbackRate = r
-                            if isPlaying { player.rate = r }
+                HStack(spacing: 8) {
+                    if AVPictureInPictureController.isPictureInPictureSupported() {
+                        Button {
+                            pipController.toggle()
+                        } label: {
+                            Canvas { ctx, sz in
+                                let cx = sz.width / 2, cy = sz.height / 2
+                                let outer = Path(roundedRect: CGRect(x: cx - 8.5, y: cy - 6, width: 17, height: 12), cornerRadius: 2)
+                                ctx.stroke(outer, with: .color(.white), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                                let inner = Path(roundedRect: CGRect(x: cx - 0.5, y: cy - 0.2, width: 6.7, height: 4.4), cornerRadius: 1)
+                                ctx.fill(inner, with: .color(.white))
+                            }
+                            .frame(width: 36, height: 28)
+                            .background(Color.black.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
-                } label: {
-                    Text(String(format: "%.3gx", playbackRate))
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                    Button {
+                        if activeDropdown != nil { activeDropdown = nil; return }
+                        let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+                        activeDropdown = AnchorDropdownState(
+                            items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
+                            selectedId: String(format: "%.3g", playbackRate),
+                            anchorFrame: anchorFrames["player-speed"],
+                            minWidth: 88,
+                            maxHeight: 260,
+                            alignTrailing: true
+                        ) { picked in
+                            if let r = Float(picked) {
+                                playbackRate = r
+                                if isPlaying { player.rate = r }
+                            }
+                        }
+                    } label: {
+                        Text(String(format: "%.3gx", playbackRate))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
                 }
-                .buttonStyle(.plain)
-                .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
                 .padding(.top, 10)
                 .padding(.trailing, 12)
             }
@@ -903,6 +971,7 @@ struct PlayerScreen: View {
         }
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         player.pause()
+        pipController.release()
         player.replaceCurrentItem(with: nil)
         frameGrabber?.release()
         frameGrabber = nil

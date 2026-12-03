@@ -1006,7 +1006,7 @@ final class DownloadEngine: ObservableObject {
         }
         hs.markMerged(path: item.filePath, initLen: initLen, offsets: offsets, lengths: lengths)
         let durations = plan.segments.map { $0.duration > 0 ? $0.duration : 4.0 }
-        let offlineIdx = OfflineHlsIndex(initLength: initLen, offsets: offsets, lengths: lengths, durations: durations)
+        let offlineIdx = OfflineHlsIndex(version: 2, initLength: initLen, offsets: offsets, lengths: lengths, durations: durations)
         lock.lock(); offlineIndices[item.id] = offlineIdx; lock.unlock()
         if let idxData = try? JSONEncoder().encode(offlineIdx) {
             try? Self.writeFast(idxData, to: URL(fileURLWithPath: item.filePath + ".idx"))
@@ -1014,6 +1014,7 @@ final class DownloadEngine: ObservableObject {
     }
 
     struct OfflineHlsIndex: Codable {
+        let version: Int?
         let initLength: Int64
         let offsets: [Int64]
         let lengths: [Int]
@@ -1067,12 +1068,14 @@ final class DownloadEngine: ObservableObject {
         let idxPath = task.filePath + ".idx"
         if let data = try? Data(contentsOf: URL(fileURLWithPath: idxPath)),
            let decoded = try? JSONDecoder().decode(OfflineHlsIndex.self, from: data),
+           (decoded.version ?? 0) >= 2,
            !decoded.offsets.isEmpty {
             lock.lock(); offlineIndices[task.id] = decoded; lock.unlock()
             return decoded
         }
 
-        // Fallback for previously downloaded .ts files without .idx: slice on 188-byte MPEG-TS packet boundaries (preferring PAT PID 0)
+        // Fallback for previously downloaded .ts files without v2 .idx:
+        // slice into ~384 KB PAT-aligned MPEG-TS chunks with real PTS-measured durations.
         guard let built = Self.buildLegacyTsIndex(filePath: task.filePath) else { return nil }
         lock.lock(); offlineIndices[task.id] = built; lock.unlock()
         if let encoded = try? JSONEncoder().encode(built) {
@@ -1088,8 +1091,7 @@ final class DownloadEngine: ObservableObject {
               let fh = try? FileHandle(forReadingFrom: URL(fileURLWithPath: filePath)) else { return nil }
         defer { try? fh.close() }
 
-        // Find first valid 0x47 MPEG-TS sync byte
-        let probe = fh.readData(ofLength: min(Int(fileSize), 4096))
+        let probe = fh.readData(ofLength: min(Int(fileSize), 16384))
         var syncOff: Int64 = 0
         for i in 0..<max(1, probe.count - 376) {
             if probe[i] == 0x47 && probe[i + 188] == 0x47 && probe[i + 376] == 0x47 {
@@ -1098,7 +1100,7 @@ final class DownloadEngine: ObservableObject {
             }
         }
 
-        let targetChunk: Int64 = 1_504_000 // ~1.5 MB (exact multiple of 188: 8000 packets)
+        let targetChunk: Int64 = 385_024 // ~384 KB (2048 * 188 bytes)
         var offsets: [Int64] = []
         var lengths: [Int] = []
         var durations: [Double] = []
@@ -1107,21 +1109,19 @@ final class DownloadEngine: ObservableObject {
         while cur < fileSize {
             var next = min(fileSize, cur + targetChunk)
             if next < fileSize {
-                // Snap backward/forward slightly to a 188-byte packet boundary
-                let aligned = syncOff + ((next - syncOff) / 188) * 188
-                next = max(cur + 188, aligned)
-                // Scan up to 128 KB around boundary for a PAT packet (PID 0x0000) to align cleanly with segment/keyframe starts
                 let scanStart = next
-                let scanLen = Int(min(131072, fileSize - scanStart))
-                if scanLen >= 188 {
+                let scanLen = Int(min(131_072, fileSize - scanStart))
+                if scanLen >= 188 * 3 {
                     try? fh.seek(toOffset: UInt64(scanStart))
                     let buf = fh.readData(ofLength: scanLen)
                     var pos = 0
-                    while pos + 188 <= buf.count {
-                        if buf[pos] == 0x47 {
+                    var foundPat = false
+                    while pos + 376 < buf.count {
+                        if buf[pos] == 0x47 && buf[pos + 188] == 0x47 && buf[pos + 376] == 0x47 {
                             let pid = ((Int(buf[pos + 1]) & 0x1F) << 8) | Int(buf[pos + 2])
                             if pid == 0 {
                                 next = scanStart + Int64(pos)
+                                foundPat = true
                                 break
                             }
                             pos += 188
@@ -1129,17 +1129,72 @@ final class DownloadEngine: ObservableObject {
                             pos += 1
                         }
                     }
+                    if !foundPat {
+                        let aligned = syncOff + ((next - syncOff) / 188) * 188
+                        next = max(cur + 188, aligned)
+                    }
                 }
             }
             let len = Int(next - cur)
             if len <= 0 { break }
             offsets.append(cur)
             lengths.append(len)
-            durations.append(5.0)
+            durations.append(4.0)
             cur = next
         }
         guard !offsets.isEmpty else { return nil }
-        return OfflineHlsIndex(initLength: 0, offsets: offsets, lengths: lengths, durations: durations)
+
+        // Estimate accurate segment durations from first/last PTS in each chunk (90 kHz clock)
+        var firstPtsList: [Double?] = Array(repeating: nil, count: offsets.count)
+        for i in 0..<offsets.count {
+            let headLen = min(lengths[i], 32_768)
+            try? fh.seek(toOffset: UInt64(offsets[i]))
+            let head = fh.readData(ofLength: headLen)
+            firstPtsList[i] = extractFirstPTS(from: head)
+        }
+        for i in 0..<offsets.count {
+            if let p1 = firstPtsList[i], i + 1 < offsets.count, let p2 = firstPtsList[i + 1] {
+                let diff = p2 - p1
+                if diff >= 0.5 && diff <= 30.0 {
+                    durations[i] = diff
+                }
+            } else if i == offsets.count - 1 && i > 0 {
+                durations[i] = durations[i - 1]
+            }
+        }
+
+        return OfflineHlsIndex(version: 2, initLength: 0, offsets: offsets, lengths: lengths, durations: durations)
+    }
+
+    private static func extractFirstPTS(from data: Data) -> Double? {
+        let bytes = [UInt8](data)
+        let n = bytes.count
+        var pos = 0
+        while pos + 188 <= n {
+            if bytes[pos] != 0x47 { pos += 1; continue }
+            let pusi = (bytes[pos + 1] & 0x40) != 0
+            let afc = (bytes[pos + 3] >> 4) & 0x03
+            if pusi && (afc == 1 || afc == 3) {
+                var off = pos + 4
+                if afc == 3 && off < pos + 188 { off += 1 + Int(bytes[off]) }
+                if off + 14 <= pos + 188 &&
+                   bytes[off] == 0x00 && bytes[off + 1] == 0x00 && bytes[off + 2] == 0x01 &&
+                   (bytes[off + 3] & 0xF0) == 0xE0 {
+                    let ptsDtsFlags = (bytes[off + 7] >> 6) & 0x03
+                    if ptsDtsFlags == 2 || ptsDtsFlags == 3 {
+                        let b0 = Int64((bytes[off + 9] >> 1) & 0x07)
+                        let b1 = Int64(bytes[off + 10])
+                        let b2 = Int64((bytes[off + 11] >> 1) & 0x7F)
+                        let b3 = Int64(bytes[off + 12])
+                        let b4 = Int64((bytes[off + 13] >> 1) & 0x7F)
+                        let pts = (b0 << 30) | (b1 << 22) | (b2 << 15) | (b3 << 7) | b4
+                        return Double(pts) / 90000.0
+                    }
+                }
+            }
+            pos += 188
+        }
+        return nil
     }
 
     // MARK: - In-Memory Multi-Threaded Online Playback Prefetch Session
@@ -1494,7 +1549,7 @@ final class DownloadEngine: ObservableObject {
             hdr += "\r\n"
             var payload = Data(hdr.utf8)
             if method != "HEAD" { payload.append(data) }
-            conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+            sendFinalPayload(conn, payload: payload)
         } catch {
             sendHTTP(conn, code: 502, type: "text/plain", body: Data())
         }
@@ -1518,7 +1573,17 @@ final class DownloadEngine: ObservableObject {
         let header = "HTTP/1.1 \(code) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(len)\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
-        conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+        sendFinalPayload(conn, payload: payload)
+    }
+
+    /// Sends HTTP response followed by graceful TCP FIN (`.finalMessage` + `isComplete: true`) instead of immediate `conn.cancel()` TCP RST,
+    /// preventing large offline/live segments (>512 KB) from being truncated in loopback kernel buffers.
+    private func sendFinalPayload(_ conn: NWConnection, payload: Data) {
+        conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            self?.proxyQueue.asyncAfter(deadline: .now() + 2.0) {
+                conn.cancel()
+            }
+        })
     }
 
     // MARK: - Helpers (AES-128, SpeedMeter, Coalesced Async State)

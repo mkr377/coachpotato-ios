@@ -1731,12 +1731,19 @@ private struct ProfileDownloadsRowLabel: View {
 // MARK: - 7. Downloads Manage View (Exact Android downloads() + refreshDownloads())
 
 struct DownloadsManageView: View {
+    var onClose: (() -> Void)? = nil
     @ObservedObject private var downloader = DownloadEngine.shared
     @State private var activePlayer: PlayerLaunch?
 
     var body: some View {
         VStack(spacing: 0) {
-            SubPageHeader("离线下载")
+            SubPageHeader("离线下载") {
+                if let onClose {
+                    AndroidTextButton(title: "关闭", height: 44) {
+                        onClose()
+                    }
+                }
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {

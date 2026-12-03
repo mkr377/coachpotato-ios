@@ -65,6 +65,7 @@ struct PlayerScreen: View {
     @State private var isFullscreen = false
     @State private var showControls = true
     @State private var showBatchSheet = false
+    @State private var showDownloadsSheet = false
     @State private var showLandscapeEpisodesSheet = false
     @State private var selectedBatch = Set<Int>()
     @State private var anchorFrames = AnchorFrameStore()
@@ -179,10 +180,10 @@ struct PlayerScreen: View {
                                 .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
                                 .trackDropdownAnchor("player-line", in: .named("player-root"), store: anchorFrames)
 
-                                if !launch.isOffline, let ep = currentEpisode {
-                                    Button {
-                                        if activeDropdown != nil { activeDropdown = nil; return }
-                                        var opts: [AnchorDropdownItem] = []
+                                Button {
+                                    if activeDropdown != nil { activeDropdown = nil; return }
+                                    var opts: [AnchorDropdownItem] = []
+                                    if !launch.isOffline, let ep = currentEpisode {
                                         if let ex = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name),
                                            ex.status == "downloading" || ex.status == "queued" {
                                             opts.append(AnchorDropdownItem(id: "cancel", label: "取消下载本集"))
@@ -195,29 +196,42 @@ struct PlayerScreen: View {
                                         if let l = currentLine, l.episodes.count > 1 {
                                             opts.append(AnchorDropdownItem(id: "batch", label: "批量下载多集（共 \(l.episodes.count) 集）"))
                                         }
-                                        activeDropdown = AnchorDropdownState(
-                                            items: opts,
-                                            selectedId: "",
-                                            anchorFrame: anchorFrames["player-dl"],
-                                            minWidth: 196,
-                                            maxHeight: 220,
-                                            alignTrailing: true
-                                        ) { picked in
-                                            if picked == "cur" {
-                                                downloader.enqueue(titleName: effectiveTitle.name, episodeName: ep.name, url: ep.url, cover: effectiveTitle.cover)
-                                            } else if picked == "cancel", let ex = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name) {
-                                                downloader.cancel(ex.id)
-                                            } else if picked == "batch", let l = currentLine {
-                                                selectedBatch = Set(0..<min(5, l.episodes.count))
-                                                showBatchSheet = true
-                                            }
-                                        }
-                                    } label: {
-                                        PlayerDownloadLabelView(titleName: effectiveTitle.name, episodeName: ep.name)
                                     }
-                                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
-                                    .trackDropdownAnchor("player-dl", in: .named("player-root"), store: anchorFrames)
+                                    opts.append(AnchorDropdownItem(id: "manage", label: "离线下载管理"))
+                                    activeDropdown = AnchorDropdownState(
+                                        items: opts,
+                                        selectedId: "",
+                                        anchorFrame: anchorFrames["player-dl"],
+                                        minWidth: 196,
+                                        maxHeight: 240,
+                                        alignTrailing: true
+                                    ) { picked in
+                                        if picked == "cur", let ep = currentEpisode {
+                                            downloader.enqueue(titleName: effectiveTitle.name, episodeName: ep.name, url: ep.url, cover: effectiveTitle.cover)
+                                        } else if picked == "cancel", let ep = currentEpisode,
+                                                  let ex = downloader.find(titleName: effectiveTitle.name, episodeName: ep.name) {
+                                            downloader.cancel(ex.id)
+                                        } else if picked == "batch", let l = currentLine {
+                                            selectedBatch = Set(0..<min(5, l.episodes.count))
+                                            showBatchSheet = true
+                                        } else if picked == "manage" {
+                                            if isFullscreen { toggleFullscreen(false) }
+                                            showDownloadsSheet = true
+                                        }
+                                    }
+                                } label: {
+                                    if !launch.isOffline, let ep = currentEpisode {
+                                        PlayerDownloadLabelView(titleName: effectiveTitle.name, episodeName: ep.name)
+                                    } else {
+                                        Text("下载")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(brandBlue)
+                                            .frame(width: 48, height: 48)
+                                            .contentShape(Rectangle())
+                                    }
                                 }
+                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
+                                .trackDropdownAnchor("player-dl", in: .named("player-root"), store: anchorFrames)
 
                                 Button {
                                     let workName = effectiveTitle.name.components(separatedBy: " · ").first ?? effectiveTitle.name
@@ -293,6 +307,9 @@ struct PlayerScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(isFullscreen)
         .sheet(isPresented: $showBatchSheet) { batchDownloadSheet }
+        .sheet(isPresented: $showDownloadsSheet) {
+            DownloadsManageView(onClose: { showDownloadsSheet = false })
+        }
         .sheet(isPresented: $showLandscapeEpisodesSheet) { landscapeEpisodesSheet }
         .onAppear { setupAndStart() }
         .onDisappear { cleanup() }
@@ -309,7 +326,6 @@ struct PlayerScreen: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     togglePlay()
-                    flashHint(isPlaying ? "继续播放" : "已暂停")
                 }
                 .gesture(
                     DragGesture(minimumDistance: 12)
@@ -430,7 +446,7 @@ struct PlayerScreen: View {
             if isScrubbing && durationSeconds > 0 {
                 let cardW: CGFloat = 164
                 let ratio = CGFloat(min(1, max(0, scrubSeconds / max(1, durationSeconds))))
-                let sliderStartX: CGFloat = 4 + 48 + 44 + 7
+                let sliderStartX: CGFloat = 4 + 48 + 78 + 7
                 let rightButtonsW: CGFloat = (wide || isFullscreen) ? (48 + 48 + 11) : (48 + 11)
                 let trackW = max(1, width - sliderStartX - rightButtonsW)
                 let desiredCenter = previewFromSlider ? (sliderStartX + ratio * trackW) : (width / 2.0)
@@ -492,10 +508,12 @@ struct PlayerScreen: View {
             }
             .buttonStyle(.plain)
 
-            Text(TextFormat.clock(isScrubbing ? scrubSeconds : currentSeconds))
-                .font(.system(size: 11))
+            Text("\(TextFormat.clock(isScrubbing ? scrubSeconds : currentSeconds)) / \(TextFormat.clock(durationSeconds))")
+                .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.white)
-                .frame(width: 44, alignment: .leading)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 4)
 
             AndroidSeekBar(
                 current: isScrubbing ? scrubSeconds : (durationSeconds > 0 ? currentSeconds : 0),
@@ -690,7 +708,7 @@ struct PlayerScreen: View {
             if sec.isFinite && !isScrubbing && durationSeconds > 0 && pendingResumeSeconds <= 0 {
                 currentSeconds = max(0, sec)
             }
-            isPlaying = player.timeControlStatus == .playing
+            isPlaying = player.timeControlStatus != .paused
             let curInt = Int(currentSeconds)
             if durationSeconds > 0 && curInt >= 5 && curInt % 15 == 0 && curInt != lastSavedBucket && isPlaying {
                 lastSavedBucket = curInt
@@ -844,13 +862,12 @@ struct PlayerScreen: View {
     }
 
     private func togglePlay() {
-        if player.timeControlStatus == .playing {
+        if player.timeControlStatus != .paused {
             player.pause()
             isPlaying = false
             saveWatch()
         } else {
-            player.play()
-            player.rate = playbackRate
+            player.playImmediately(atRate: playbackRate)
             isPlaying = true
         }
     }

@@ -134,6 +134,8 @@ struct PlayerScreen: View {
     @State private var dragStartVol: Float = 0.5
 
     @State private var timeObserver: Any?
+    @State private var endObserver: NSObjectProtocol?
+    @State private var isClosed = false
     @State private var lastSavedBucket: Int = -1
 
     private var currentLine: MediaLine? {
@@ -773,18 +775,6 @@ struct PlayerScreen: View {
             }
         }
 
-        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { _ in
-            guard let l = currentLine else { return }
-            saveWatch()
-            if episodeIndex + 1 < l.episodes.count {
-                episodeIndex += 1
-                playCurrent(seekTo: 0)
-            } else {
-                isPlaying = false
-                loadingText = "播放结束"
-            }
-        }
-
         if !launch.initialLines.isEmpty {
             lines = launch.initialLines
             lineIndex = min(launch.initialLineIndex, lines.count - 1)
@@ -885,7 +875,12 @@ struct PlayerScreen: View {
     }
 
     private func playCurrent(seekTo startSec: Double) {
-        guard let ep = currentEpisode else { return }
+        guard !isClosed, let ep = currentEpisode else { return }
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endObserver = nil
+        }
+        player.pause()
         liveHandle?.close()
         liveHandle = nil
         frameGrabber?.release()
@@ -914,6 +909,17 @@ struct PlayerScreen: View {
         }
 
         let item = AVPlayerItem(url: playURL)
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
+            guard !isClosed, player.currentItem === item, let l = currentLine else { return }
+            saveWatch()
+            if episodeIndex + 1 < l.episodes.count {
+                episodeIndex += 1
+                playCurrent(seekTo: 0)
+            } else {
+                isPlaying = false
+                loadingText = "播放结束"
+            }
+        }
         player.replaceCurrentItem(with: item)
         player.play()
         player.rate = playbackRate
@@ -963,13 +969,17 @@ struct PlayerScreen: View {
     }
 
     private func cleanup() {
+        isClosed = true
         if isFullscreen { toggleFullscreen(false) }
         saveWatch()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
             timeObserver = nil
         }
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endObserver = nil
+        }
         player.pause()
         pipController.release()
         player.replaceCurrentItem(with: nil)

@@ -55,8 +55,8 @@ final class FrameThumbnailGrabber {
         self.mediaURL = mediaURL
         self.isHlsSource = mediaURL.lowercased().contains(".m3u8")
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 10
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 15
         let dq = OperationQueue()
         dq.maxConcurrentOperationCount = 4
         dq.qualityOfService = .userInitiated
@@ -287,23 +287,11 @@ final class FrameThumbnailGrabber {
             return img
         }
 
-        // 2. Fetch first 512 KB via Range (enough for PAT + PMT + SPS/PPS + first IDR keyframe)
-        let prefixSize = 524_288
-        guard let (fetched, _) = await httpGet(url: seg.url, maxBytes: prefixSize),
+        // 2. Fetch full segment without Range header (many CMS/HLS CDNs reject Range on .ts segments with 403/416)
+        guard let (fetched, _) = await httpGet(url: seg.url, maxBytes: -1),
               fetched.count >= 1024 else { return nil }
-        if let decrypted = await decryptIfNeeded(fetched, seg: seg),
-           let img = TSKeyframeDecoder.decodeFirstKeyframe(from: decrypted) {
-            return img
-        }
-
-        // 3. If a high-bitrate keyframe exceeded 512 KB, retry with the full segment once
-        if fetched.count >= prefixSize - 1024,
-           let (full, _) = await httpGet(url: seg.url, maxBytes: -1),
-           full.count > fetched.count,
-           let decrypted = await decryptIfNeeded(full, seg: seg) {
-            return TSKeyframeDecoder.decodeFirstKeyframe(from: decrypted)
-        }
-        return nil
+        guard let decrypted = await decryptIfNeeded(fetched, seg: seg) else { return nil }
+        return TSKeyframeDecoder.decodeFirstKeyframe(from: decrypted)
     }
 
     private func decryptIfNeeded(_ raw: Data, seg: Segment) async -> Data? {
@@ -319,7 +307,7 @@ final class FrameThumbnailGrabber {
         let k = url.absoluteString
         lock.lock(); let hit = keyCache[k]; lock.unlock()
         if let hit { return hit }
-        guard let (d, _) = await httpGet(url: url, maxBytes: 64), d.count == 16 else { return nil }
+        guard let (d, _) = await httpGet(url: url, maxBytes: -1), d.count == 16 else { return nil }
         lock.lock(); keyCache[k] = d; lock.unlock()
         return d
     }

@@ -168,12 +168,24 @@ struct PlayerScreen: View {
 
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
-                    // Black player area (video + bottom controls bar, exact Android playerArea)
-                    VStack(spacing: 0) {
-                        videoBox(width: geo.size.width, height: isFullscreen ? max(1, videoH - 48) : videoH, wide: wide)
-                        controlsBar(wide: wide)
+                    // Black player area (fullscreen overlays bottom controls so tapping video hides all controls cleanly)
+                    if isFullscreen {
+                        ZStack(alignment: .bottom) {
+                            videoBox(width: geo.size.width, height: geo.size.height, wide: wide, safeInsets: geo.safeAreaInsets)
+                            if showControls {
+                                controlsBar(wide: wide, safeInsets: geo.safeAreaInsets)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .background(Color.black)
+                    } else {
+                        VStack(spacing: 0) {
+                            videoBox(width: geo.size.width, height: videoH, wide: wide, safeInsets: geo.safeAreaInsets)
+                            controlsBar(wide: wide, safeInsets: geo.safeAreaInsets)
+                        }
+                        .background(Color.black)
                     }
-                    .background(Color.black)
 
                     if !isFullscreen {
                         VStack(alignment: .leading, spacing: 0) {
@@ -353,8 +365,8 @@ struct PlayerScreen: View {
             }
             .coordinateSpace(name: "player-root")
             .background(isFullscreen ? Color.black : Color.white)
-            .ignoresSafeArea(edges: isFullscreen ? .all : [])
         }
+        .ignoresSafeArea(edges: isFullscreen ? .all : [])
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(isFullscreen)
@@ -368,16 +380,25 @@ struct PlayerScreen: View {
     }
 
     @ViewBuilder
-    private func videoBox(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
+    private func videoBox(width: CGFloat, height: CGFloat, wide: Bool, safeInsets: EdgeInsets) -> some View {
         ZStack(alignment: .topLeading) {
             AVPlayerSurfaceView(player: player, pipController: pipController)
                 .frame(width: width, height: height)
 
-            // Gesture overlay (middle double-tap play/pause, horizontal seek, left brightness, right volume)
+            // Gesture overlay (double-tap play/pause, single-tap fullscreen controls toggle, drag seek/brightness/volume)
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     togglePlay()
+                }
+                .onTapGesture(count: 1) {
+                    if activeDropdown != nil {
+                        activeDropdown = nil
+                    } else if isFullscreen {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showControls.toggle()
+                        }
+                    }
                 }
                 .gesture(
                     DragGesture(minimumDistance: 12)
@@ -439,60 +460,63 @@ struct PlayerScreen: View {
             }
 
             // Top-left Close X & Top-right Speed Pill placed ABOVE overlays so X is always clickable
-            HStack {
-                Button {
-                    if isFullscreen {
-                        toggleFullscreen(false)
-                    } else {
-                        closePlayer()
-                    }
-                } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 18)
-                            .fill(Color.black.opacity(0.60))
-                            .frame(width: 34, height: 34)
-                        AndroidIcons.playerGlyph(.close, color: .white, scale: 0.8)
-                            .allowsHitTesting(false)
-                    }
-                    .frame(width: 52, height: 52)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    if activeDropdown != nil { activeDropdown = nil; return }
-                    let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
-                    activeDropdown = AnchorDropdownState(
-                        items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
-                        selectedId: String(format: "%.3g", playbackRate),
-                        anchorFrame: anchorFrames["player-speed"],
-                        minWidth: 88,
-                        maxHeight: 260,
-                        alignTrailing: true
-                    ) { picked in
-                        if let r = Float(picked) {
-                            playbackRate = r
-                            if isPlaying { player.rate = r }
+            if !isFullscreen || showControls {
+                HStack(alignment: .center) {
+                    Button {
+                        if isFullscreen {
+                            toggleFullscreen(false)
+                        } else {
+                            closePlayer()
                         }
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18)
+                                .fill(Color.black.opacity(0.60))
+                                .frame(width: 34, height: 34)
+                            AndroidIcons.playerGlyph(.close, color: .white, scale: 0.8)
+                                .allowsHitTesting(false)
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    Text(String(format: "%.3gx", playbackRate))
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        if activeDropdown != nil { activeDropdown = nil; return }
+                        let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+                        activeDropdown = AnchorDropdownState(
+                            items: rates.map { AnchorDropdownItem(id: String(format: "%.3g", $0), label: String(format: "%.3gx", $0)) },
+                            selectedId: String(format: "%.3g", playbackRate),
+                            anchorFrame: anchorFrames["player-speed"],
+                            minWidth: 88,
+                            maxHeight: 260,
+                            alignTrailing: true
+                        ) { picked in
+                            if let r = Float(picked) {
+                                playbackRate = r
+                                if isPlaying { player.rate = r }
+                            }
+                        }
+                    } label: {
+                        Text(String(format: "%.3gx", playbackRate))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
                 }
-                .buttonStyle(.plain)
-                .trackDropdownAnchor("player-speed", in: .named("player-root"), store: anchorFrames)
-                .padding(.top, 10)
-                .padding(.trailing, 12)
+                .padding(.top, isFullscreen ? max(12, safeInsets.top) : 4)
+                .padding(.leading, isFullscreen ? max(16, safeInsets.leading) : 4)
+                .padding(.trailing, isFullscreen ? max(16, safeInsets.trailing) : 12)
+                .zIndex(100)
+                .transition(.opacity)
             }
-            .padding(.top, isFullscreen ? 12 : 0)
-            .zIndex(100)
 
             // 1:1 Android seekPreviewCard (156x88 frame + time, bottom-aligned, follows slider or centers on gesture)
             if isScrubbing && durationSeconds > 0 {
@@ -552,7 +576,7 @@ struct PlayerScreen: View {
     }
 
     @ViewBuilder
-    private func controlsBar(wide: Bool) -> some View {
+    private func controlsBar(wide: Bool, safeInsets: EdgeInsets) -> some View {
         HStack(spacing: 0) {
             Button {
                 togglePlay()
@@ -613,9 +637,11 @@ struct PlayerScreen: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 4)
-        .frame(height: 48)
-        .background(Color.black)
+        .padding(.leading, isFullscreen ? max(12, safeInsets.leading) : 4)
+        .padding(.trailing, isFullscreen ? max(12, safeInsets.trailing) : 4)
+        .padding(.bottom, isFullscreen ? max(8, safeInsets.bottom) : 0)
+        .frame(height: isFullscreen ? (48 + max(8, safeInsets.bottom)) : 48)
+        .background(isFullscreen ? Color.black.opacity(0.65) : Color.black)
     }
 
     private func closePlayer() {
@@ -628,6 +654,8 @@ struct PlayerScreen: View {
     }
 
     private func toggleFullscreen(_ enter: Bool) {
+        activeDropdown = nil
+        showControls = true
         isFullscreen = enter
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             let mask: UIInterfaceOrientationMask = enter ? .landscape : .allButUpsideDown

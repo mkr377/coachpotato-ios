@@ -1060,6 +1060,7 @@ struct AggregateSearchScreen: View {
     @State private var buckets: [SourceSearchBucket] = []
     @State private var searching = false
     @State private var paused = false
+    @State private var searchRunId = 0
     @State private var selectedSingleApi: String = "" // "" = all enabled sources
     @State private var searchTask: Task<Void, Never>?
     @State private var activePlayer: PlayerLaunch?
@@ -1072,6 +1073,7 @@ struct AggregateSearchScreen: View {
     @State private var activeDropdown: AnchorDropdownState?
 
     private var passedCount: Int { buckets.filter(\.verified).count }
+    private var hasPending: Bool { buckets.contains { $0.status == "待继续" || $0.status == "等待中" } }
     private var doneCount: Int { buckets.filter { $0.status != "搜索中" && $0.status != "检测首集" && $0.status != "等待中" && $0.status != "待继续" }.count }
 
     private var scopeLabel: String {
@@ -1121,7 +1123,8 @@ struct AggregateSearchScreen: View {
                     .padding(.leading, 16)
                     .padding(.trailing, 8)
 
-                    let stateStr = searching ? "检索中" : (paused ? "已暂停" : "检索完成")
+                    let canContinue = !searching && (paused || hasPending)
+                    let stateStr = searching ? "检索中" : (canContinue ? "已暂停" : "检索完成")
                     Text("搜索进度 \(doneCount)/\(buckets.count) · \(stateStr)\n\(passedCount) 个来源首集通过")
                         .font(.system(size: 13))
                         .foregroundStyle(secondaryColor)
@@ -1131,21 +1134,26 @@ struct AggregateSearchScreen: View {
                     Button {
                         if searching {
                             stopSearch()
-                        } else if paused {
+                        } else if canContinue {
                             continueSearch()
                         } else {
                             editDraft = query
                             showEditAlert = true
                         }
                     } label: {
-                        Text(searching ? "停止搜索" : (paused ? "继续搜索" : "修改搜索词"))
-                            .font(.system(size: 14))
+                        Text(searching ? "停止搜索" : (canContinue ? "继续搜索" : "修改搜索词"))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(brandBlue)
                             .frame(maxWidth: .infinity)
                             .frame(height: 48)
+                            .background(pillInactiveColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 10))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
@@ -1326,11 +1334,13 @@ struct AggregateSearchScreen: View {
     }
 
     private func stopSearch() {
+        searchRunId &+= 1
         searchTask?.cancel()
+        searchTask = nil
         searching = false
         var anyLeft = false
         for i in buckets.indices {
-            if buckets[i].status == "搜索中" || buckets[i].status == "检测首集" || buckets[i].status == "等待中" {
+            if buckets[i].status == "搜索中" || buckets[i].status == "检测首集" || buckets[i].status == "等待中" || buckets[i].status == "待继续" {
                 buckets[i].status = buckets[i].verified ? "首集通过" : "待继续"
                 if !buckets[i].verified { anyLeft = true }
             }
@@ -1345,26 +1355,48 @@ struct AggregateSearchScreen: View {
     }
 
     private func runPendingBatch() {
+        searchRunId &+= 1
+        let currentRunId = searchRunId
         let batchSize = library.searchStopCount
         let startPassed = passedCount
         let stopGoal = batchSize <= 0 ? 0 : (startPassed + batchSize)
         let pendingSources = buckets.filter { $0.status == "等待中" || $0.status == "待继续" }.map(\.source)
         guard !pendingSources.isEmpty else {
             searching = false
+            paused = false
             return
         }
         searching = true
         let keyword = query
         searchTask = Task {
+            let maxConcurrent = 4
+            var nextIdx = 0
             await withTaskGroup(of: Void.self) { group in
-                for src in pendingSources {
+                let initial = min(maxConcurrent, pendingSources.count)
+                while nextIdx < initial {
+                    let src = pendingSources[nextIdx]
+                    nextIdx += 1
                     group.addTask {
-                        await runOneSource(src, keyword: keyword, stopGoal: stopGoal)
+                        await runOneSource(src, keyword: keyword, stopGoal: stopGoal, runId: currentRunId)
+                    }
+                }
+                while await group.next() != nil {
+                    if Task.isCancelled { break }
+                    let stillActive = await MainActor.run { searchRunId == currentRunId && searching }
+                    if !stillActive { break }
+                    if nextIdx < pendingSources.count {
+                        let src = pendingSources[nextIdx]
+                        nextIdx += 1
+                        group.addTask {
+                            await runOneSource(src, keyword: keyword, stopGoal: stopGoal, runId: currentRunId)
+                        }
                     }
                 }
             }
             await MainActor.run {
+                guard searchRunId == currentRunId else { return }
                 searching = false
+                paused = hasPending
                 sortBuckets()
             }
         }
@@ -1379,42 +1411,46 @@ struct AggregateSearchScreen: View {
     }
 
     private func retrySingle(_ src: VideoSource) {
+        let rid = searchRunId
         Task {
-            await updateBucket(src.id) { b in b.status = "搜索中"; b.speedText = ""; b.error = ""; b.verified = false; b.items = [] }
-            await runOneSource(src, keyword: query, stopGoal: 0)
+            await updateBucket(src.id, runId: rid) { b in b.status = "搜索中"; b.speedText = ""; b.error = ""; b.verified = false; b.items = [] }
+            await runOneSource(src, keyword: query, stopGoal: 0, runId: rid)
         }
     }
 
-    private func runOneSource(_ src: VideoSource, keyword: String, stopGoal: Int) async {
-        await updateBucket(src.id) { $0.status = "搜索中" }
+    private func runOneSource(_ src: VideoSource, keyword: String, stopGoal: Int, runId: Int) async {
+        if Task.isCancelled { return }
+        await updateBucket(src.id, runId: runId) { $0.status = "搜索中" }
         do {
             let found = try await CatalogService.shared.search(source: src, keyword: keyword)
             if Task.isCancelled { return }
             if found.isEmpty {
-                await updateBucket(src.id) { $0.status = "无结果" }
+                await updateBucket(src.id, runId: runId) { $0.status = "无结果" }
                 return
             }
-            await updateBucket(src.id) { b in b.items = found; b.status = "检测首集" }
+            await updateBucket(src.id, runId: runId) { b in b.items = found; b.status = "检测首集" }
             let lines = try await CatalogService.shared.fetchLines(source: src, item: found[0])
+            if Task.isCancelled { return }
             guard let firstEp = lines.first?.episodes.first else {
-                await updateBucket(src.id) { $0.status = "首集失败" }
+                await updateBucket(src.id, runId: runId) { $0.status = "首集失败" }
                 return
             }
             let bps = try await CatalogService.shared.probeSpeed(mediaUrl: firstEp.url)
-            await updateBucket(src.id) { b in
+            if Task.isCancelled { return }
+            await updateBucket(src.id, runId: runId) { b in
                 b.verified = true
                 b.status = "首集通过"
                 b.speedText = TextFormat.speed(bps)
             }
             if stopGoal > 0 {
-                let reached = await MainActor.run { buckets.filter(\.verified).count >= stopGoal }
+                let reached = await MainActor.run { searchRunId == runId && buckets.filter(\.verified).count >= stopGoal }
                 if reached {
                     await MainActor.run { stopSearch() }
                 }
             }
         } catch {
             if Task.isCancelled { return }
-            await updateBucket(src.id) { b in
+            await updateBucket(src.id, runId: runId) { b in
                 b.error = error.localizedDescription
                 b.status = "首集失败"
             }
@@ -1422,7 +1458,8 @@ struct AggregateSearchScreen: View {
     }
 
     @MainActor
-    private func updateBucket(_ id: String, mutate: (inout SourceSearchBucket) -> Void) {
+    private func updateBucket(_ id: String, runId: Int, mutate: (inout SourceSearchBucket) -> Void) {
+        guard searchRunId == runId else { return }
         if let idx = buckets.firstIndex(where: { $0.id == id }) {
             mutate(&buckets[idx])
         }

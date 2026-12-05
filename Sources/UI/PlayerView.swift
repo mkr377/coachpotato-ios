@@ -370,6 +370,7 @@ struct PlayerScreen: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(isFullscreen)
+        .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
         .sheet(isPresented: $showBatchSheet) { batchDownloadSheet }
         .sheet(isPresented: $showDownloadsSheet) {
             DownloadsManageView(onClose: { showDownloadsSheet = false })

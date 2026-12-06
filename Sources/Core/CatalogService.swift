@@ -213,11 +213,30 @@ final class CatalogService {
         return DoubanMeta(intro: "", countries: "", actors: "")
     }
 
-    func searchDoubanId(title: String) async -> String? {
-        let baseTitle = title.components(separatedBy: " · ").first?
+    private static func stripEditionSuffix(_ title: String) -> String {
+        let base = title.components(separatedBy: " · ").first ?? title
+        return base
             .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? title
-        let query = baseTitle.isEmpty ? title : baseTitle
+            .replacingOccurrences(of: "\\s*[（(\\[【][^）)\\]】]*(?:版|季|集|全|4K|HD|BD|中字|国语|粤语|双语)[^）)\\]】]*[）)\\]】]\\s*$", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s*(?:精选版|特别版|未删减版|导演剪辑版|剪辑版|加长版|完整版|典藏版|重制版|修复版|剧场版|国语版|粤语版|双语版|中字版|高清版|蓝光版|精编版|纯享版|4K|HD|BD)\\s*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func searchDoubanId(title: String) async -> String? {
+        let primary = (title.components(separatedBy: " · ").first ?? title)
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = Self.stripEditionSuffix(title)
+        var queries: [String] = []
+        if !primary.isEmpty { queries.append(primary) }
+        if !stripped.isEmpty && stripped != primary { queries.append(stripped) }
+        for q in queries {
+            if let hit = await searchDoubanIdOnce(query: q) { return hit }
+        }
+        return nil
+    }
+
+    private func searchDoubanIdOnce(query: String) async -> String? {
         let key = TextFormat.titleKey(query)
         guard !key.isEmpty else { return nil }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
@@ -296,49 +315,82 @@ final class CatalogService {
     }
 
     func fetchDoubanPoster(title: String) async -> String? {
-        let baseTitle = title.components(separatedBy: " · ").first?
+        let primary = (title.components(separatedBy: " · ").first ?? title)
             .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? title
-        let query = baseTitle.isEmpty ? title : baseTitle
-        let key = TextFormat.titleKey(query)
-        guard !key.isEmpty else { return nil }
-        if let cached = posterCache.object(forKey: key as NSString) {
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = Self.stripEditionSuffix(title)
+        let cacheKey = TextFormat.titleKey(primary.isEmpty ? stripped : primary)
+        guard !cacheKey.isEmpty else { return nil }
+        if let cached = posterCache.object(forKey: cacheKey as NSString) {
             let s = cached as String
             if !s.isEmpty { return s }
         }
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)&start=0&count=10") else { return nil }
-        var req = URLRequest(url: url)
-        req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
-        req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
-        req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
-        do {
-            let (data, _) = try await session.data(for: req)
-            if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let items = root["items"] as? [[String: Any]] {
-                var fallback = ""
-                for row in items {
-                    let tt = ((row["target_type"] as? String) ?? "").lowercased()
-                    guard tt == "tv" || tt == "movie" else { continue }
-                    guard let target = row["target"] as? [String: Any] else { continue }
-                    let rawCover = ((target["cover_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let img = Self.normalizeDoubanPosterUrl(rawCover)
-                    guard !img.isEmpty else { continue }
-                    let rt = TextFormat.titleKey(TextFormat.plain(target["title"] as? String))
-                    if rt == key {
-                        posterCache.setObject(img as NSString, forKey: key as NSString)
-                        return img
+        var queries: [String] = []
+        if !primary.isEmpty { queries.append(primary) }
+        if !stripped.isEmpty && stripped != primary { queries.append(stripped) }
+        for query in queries {
+            let key = TextFormat.titleKey(query)
+            guard !key.isEmpty else { continue }
+            let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+            if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)&start=0&count=10") {
+                var req = URLRequest(url: url)
+                req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+                req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+                req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
+                if let (data, _) = try? await session.data(for: req),
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let items = root["items"] as? [[String: Any]] {
+                    var fallback = ""
+                    for row in items {
+                        let tt = ((row["target_type"] as? String) ?? "").lowercased()
+                        guard tt == "tv" || tt == "movie" else { continue }
+                        guard let target = row["target"] as? [String: Any] else { continue }
+                        let rawCover = ((target["cover_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let img = Self.normalizeDoubanPosterUrl(rawCover)
+                        guard !img.isEmpty else { continue }
+                        let rt = TextFormat.titleKey(TextFormat.plain(target["title"] as? String))
+                        if rt == key {
+                            posterCache.setObject(img as NSString, forKey: cacheKey as NSString)
+                            return img
+                        }
+                        if fallback.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
+                            fallback = img
+                        }
                     }
-                    if fallback.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
-                        fallback = img
+                    if !fallback.isEmpty {
+                        posterCache.setObject(fallback as NSString, forKey: cacheKey as NSString)
+                        return fallback
                     }
-                }
-                if !fallback.isEmpty {
-                    posterCache.setObject(fallback as NSString, forKey: key as NSString)
-                    return fallback
                 }
             }
-        } catch {}
+            if let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") {
+                var req = URLRequest(url: url)
+                req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+                if let (data, _) = try? await session.data(for: req),
+                   let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                    var fallback = ""
+                    for row in arr {
+                        let rawImg = ((row["img"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let img = Self.normalizeDoubanPosterUrl(rawImg)
+                        guard !img.isEmpty else { continue }
+                        let rt = TextFormat.titleKey(TextFormat.plain(row["title"] as? String))
+                        let st = TextFormat.titleKey(TextFormat.plain(row["sub_title"] as? String))
+                        if rt == key || st == key {
+                            posterCache.setObject(img as NSString, forKey: cacheKey as NSString)
+                            return img
+                        }
+                        if fallback.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
+                            fallback = img
+                        }
+                    }
+                    if !fallback.isEmpty {
+                        posterCache.setObject(fallback as NSString, forKey: cacheKey as NSString)
+                        return fallback
+                    }
+                }
+            }
+        }
         return nil
     }
 

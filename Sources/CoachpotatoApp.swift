@@ -33,6 +33,9 @@ enum AppRoute: Hashable {
 final class DirectPlayCoordinator: ObservableObject {
     @Published var loadingItem: MediaTitle?
     @Published var statusText: String = ""
+    @Published var foundCount: Int = 0
+    @Published var stopGoal: Int = 5
+    @Published var isLocked: Bool = false
     @Published var errorToast: String?
     @Published var activePlayer: PlayerLaunch?
     @Published var pendingChangeSourceQuery: String?
@@ -48,6 +51,8 @@ final class DirectPlayCoordinator: ObservableObject {
         withAnimation(.easeIn(duration: 0.16)) {
             loadingItem = nil
             statusText = ""
+            foundCount = 0
+            isLocked = false
         }
     }
 
@@ -106,9 +111,12 @@ final class DirectPlayCoordinator: ObservableObject {
         searchTask?.cancel()
         let stopGoal = library.searchStopCount // 0 = unlimited
         let goalLabel = stopGoal > 0 ? "/\(stopGoal)" : ""
+        self.foundCount = 0
+        self.stopGoal = stopGoal > 0 ? stopGoal : 5
+        self.isLocked = false
         withAnimation(.easeOut(duration: 0.18)) {
             loadingItem = item
-            statusText = "正在加载资源… (0\(goalLabel))"
+            statusText = "正在手摇寻源测速… (0\(goalLabel))"
         }
 
         struct VerifiedCandidate {
@@ -170,7 +178,8 @@ final class DirectPlayCoordinator: ObservableObject {
                         let count = candidates.count
                         await MainActor.run {
                             if self.runId == myRunId {
-                                self.statusText = "正在加载资源… (已找到 \(count)\(goalLabel) 个可用源)"
+                                self.foundCount = count
+                                self.statusText = "正在手摇寻源测速… (已就绪 \(count)\(goalLabel))"
                             }
                         }
                         if stopGoal > 0 && count >= stopGoal {
@@ -182,14 +191,21 @@ final class DirectPlayCoordinator: ObservableObject {
                 }
             }
 
-            await MainActor.run {
-                guard self.runId == myRunId else { return }
-                self.searchTask = nil
-                withAnimation(.easeIn(duration: 0.16)) {
-                    self.loadingItem = nil
-                    self.statusText = ""
+            if let best = candidates.max(by: { $0.bps < $1.bps }) {
+                await MainActor.run {
+                    guard self.runId == myRunId else { return }
+                    self.isLocked = true
+                    self.statusText = "最优线路已就位 · 即将开映"
                 }
-                if let best = candidates.max(by: { $0.bps < $1.bps }) {
+                try? await Task.sleep(nanoseconds: 360_000_000)
+                await MainActor.run {
+                    guard self.runId == myRunId else { return }
+                    self.searchTask = nil
+                    withAnimation(.easeIn(duration: 0.16)) {
+                        self.loadingItem = nil
+                        self.statusText = ""
+                        self.isLocked = false
+                    }
                     self.activePlayer = PlayerLaunch(
                         title: best.title,
                         source: best.source,
@@ -200,7 +216,16 @@ final class DirectPlayCoordinator: ObservableObject {
                         isOffline: false,
                         catalogItem: item
                     )
-                } else {
+                }
+            } else {
+                await MainActor.run {
+                    guard self.runId == myRunId else { return }
+                    self.searchTask = nil
+                    withAnimation(.easeIn(duration: 0.16)) {
+                        self.loadingItem = nil
+                        self.statusText = ""
+                        self.isLocked = false
+                    }
                     self.showToast("暂未找到「\(item.name)」的可用播放源")
                 }
             }
@@ -272,46 +297,79 @@ struct RootTabView: View {
             .background(Color.white.ignoresSafeArea())
             .ignoresSafeArea(edges: .bottom)
 
-            // Non-blocking floating resource loading indicator while selecting fastest source
+            // Centered 60fps Ice-Blue Accordion-Bellows Cinematograph loading card
             if let loading = directPlay.loadingItem {
-                VStack {
-                    Spacer()
-                    HStack(spacing: 12) {
-                        ProgressView()
-                            .tint(.white)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(loading.name)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(directPlay.statusText.isEmpty ? "正在加载资源…" : directPlay.statusText)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.white.opacity(0.86))
-                                .lineLimit(1)
+                let dotTotal = max(3, min(6, directPlay.stopGoal))
+                ZStack {
+                    Color(red: 0xF5 / 255.0, green: 0xFA / 255.0, blue: 0xFE / 255.0)
+                        .opacity(0.42)
+                        .ignoresSafeArea()
+                        .onTapGesture { directPlay.cancel() }
+
+                    VStack(spacing: 0) {
+                        BellowsProjectorView(isLocked: directPlay.isLocked)
+                            .frame(width: 276, height: 128)
+
+                        Text(loading.name)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(Color(red: 0x14 / 255.0, green: 0x24 / 255.0, blue: 0x2F / 255.0))
+                            .lineLimit(1)
+                            .padding(.top, 10)
+
+                        Text(directPlay.statusText.isEmpty ? "正在手摇寻源测速…" : directPlay.statusText)
+                            .font(.system(size: 12, weight: directPlay.isLocked ? .semibold : .regular))
+                            .foregroundStyle(
+                                directPlay.isLocked
+                                    ? brandBlue
+                                    : Color(red: 0x4D / 255.0, green: 0x63 / 255.0, blue: 0x72 / 255.0)
+                            )
+                            .lineLimit(1)
+                            .padding(.top, 4)
+
+                        HStack(spacing: 8) {
+                            ForEach(0..<dotTotal, id: \.self) { idx in
+                                let lit = directPlay.isLocked || idx < directPlay.foundCount
+                                let cur = !directPlay.isLocked && idx == directPlay.foundCount
+                                Circle()
+                                    .fill(
+                                        lit
+                                            ? Color(red: 0x00 / 255.0, green: 0x7B / 255.0, blue: 0xA7 / 255.0)
+                                            : (cur
+                                                ? Color(red: 0x38 / 255.0, green: 0xC7 / 255.0, blue: 0xE8 / 255.0)
+                                                : Color(red: 0xD5 / 255.0, green: 0xE3 / 255.0, blue: 0xEC / 255.0))
+                                    )
+                                    .frame(width: cur ? 8 : (lit ? 7 : 6), height: cur ? 8 : (lit ? 7 : 6))
+                            }
                         }
-                        Spacer(minLength: 4)
+                        .frame(height: 12)
+                        .padding(.top, 10)
+                        .padding(.bottom, 12)
+
                         Button {
                             directPlay.cancel()
                         } label: {
                             Text("取消")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
+                                .foregroundStyle(brandBlue)
+                                .padding(.horizontal, 24)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.20))
+                                .background(Color(red: 0xED / 255.0, green: 0xF7 / 255.0, blue: 0xFD / 255.0))
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(Color.black.opacity(0.84))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 76)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+                    .frame(width: 312)
+                    .background(Color.white.opacity(0.98))
+                    .clipShape(RoundedRectangle(cornerRadius: 22))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22)
+                            .stroke(Color(red: 0xDA / 255.0, green: 0xE6 / 255.0, blue: 0xEF / 255.0), lineWidth: 1)
+                    )
+                    .shadow(color: Color(red: 0x14 / 255.0, green: 0x24 / 255.0, blue: 0x2F / 255.0).opacity(0.14), radius: 16, y: 6)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .zIndex(90)
             }
 

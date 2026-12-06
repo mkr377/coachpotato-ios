@@ -122,8 +122,10 @@ struct PlayerScreen: View {
     @State private var introText = ""
     @State private var introCountries = ""
     @State private var introActors = ""
+    @State private var introNote = ""
+    @State private var introCover = ""
     @State private var introLoading = false
-    @State private var introFetchedDoubanId = ""
+    @State private var introFetchedKey = ""
     @State private var selectedBatch = Set<Int>()
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
@@ -700,8 +702,8 @@ struct PlayerScreen: View {
 
     private var playerIntroSheet: some View {
         let base = launch.catalogItem ?? effectiveTitle
-        let cover = !base.cover.isEmpty ? base.cover : effectiveTitle.cover
-        let note = !base.note.isEmpty ? base.note : effectiveTitle.note
+        let cover = !introCover.isEmpty ? introCover : (!base.cover.isEmpty ? base.cover : effectiveTitle.cover)
+        let note = !introNote.isEmpty ? introNote : (!base.note.isEmpty ? base.note : effectiveTitle.note)
         let displayCountries = !introCountries.isEmpty ? introCountries : (!base.countries.isEmpty ? base.countries : effectiveTitle.countries)
         let displayActors = !introActors.isEmpty ? introActors : (!base.actors.isEmpty ? base.actors : effectiveTitle.actors)
         let displayIntro = !introText.isEmpty ? introText : (!base.summary.isEmpty ? base.summary : effectiveTitle.summary)
@@ -785,16 +787,20 @@ struct PlayerScreen: View {
 
     private func loadIntroMetaIfNeeded() {
         let base = launch.catalogItem ?? effectiveTitle
-        let doubanId = base.key.hasPrefix("douban:") ? String(base.key.dropFirst(7)) : base.remoteId
-        guard !doubanId.isEmpty, doubanId.allSatisfy(\.isNumber), introFetchedDoubanId != doubanId else { return }
-        introFetchedDoubanId = doubanId
+        let workName = effectiveTitle.name.components(separatedBy: " · ").first ?? effectiveTitle.name
+        let doubanId = base.key.hasPrefix("douban:") ? String(base.key.dropFirst(7)) : (base.remoteId.allSatisfy(\.isNumber) ? base.remoteId : "")
+        let fetchKey = !doubanId.isEmpty ? "id:\(doubanId)" : "title:\(TextFormat.titleKey(workName))"
+        guard !fetchKey.isEmpty, introFetchedKey != fetchKey else { return }
+        introFetchedKey = fetchKey
         introLoading = true
         Task {
-            let meta = await CatalogService.shared.fetchDoubanMeta(doubanId: doubanId)
+            let meta = await CatalogService.shared.fetchDoubanMeta(doubanId: doubanId.isEmpty ? nil : doubanId, title: workName)
             await MainActor.run {
                 if !meta.intro.isEmpty { introText = meta.intro }
                 if !meta.countries.isEmpty { introCountries = meta.countries }
                 if !meta.actors.isEmpty { introActors = meta.actors }
+                if !meta.note.isEmpty { introNote = meta.note }
+                if !meta.cover.isEmpty { introCover = meta.cover }
                 introLoading = false
             }
         }

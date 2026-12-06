@@ -71,6 +71,8 @@ final class CatalogService {
         let intro: String
         let countries: String
         let actors: String
+        var note: String = ""
+        var cover: String = ""
     }
 
     func fetchDoubanHot(channel: HotChannel, area: String = "全部地区", year: String = "全部年份", start: Int = 0) async throws -> HotPageResult {
@@ -187,10 +189,96 @@ final class CatalogService {
                     }
                 }
                 let actors = actorNames.isEmpty ? subMeta.actors : actorNames.joined(separator: " / ")
-                if !intro.isEmpty || !countries.isEmpty || !actors.isEmpty {
-                    return DoubanMeta(intro: intro.isEmpty ? subtitle : intro, countries: countries, actors: actors)
+                let rating = (obj["rating"] as? [String: Any])?["value"] as? Double ?? 0
+                let yearRaw = "\(obj["year"] ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+                let yearStr = (yearRaw == "<null>" || yearRaw == "nil") ? "" : yearRaw
+                let score = rating > 0 ? String(format: "豆瓣 %.1f", rating) : ""
+                let note: String = {
+                    if !yearStr.isEmpty && !score.isEmpty { return "\(yearStr) · \(score)" }
+                    if !score.isEmpty { return score }
+                    return yearStr
+                }()
+                var cover = ""
+                if let pic = obj["pic"] as? [String: Any] {
+                    cover = (pic["large"] as? String) ?? (pic["normal"] as? String) ?? ""
+                } else if let cov = obj["cover"] as? [String: Any] {
+                    cover = (cov["url"] as? String) ?? ""
+                }
+                cover = Self.normalizeDoubanPosterUrl(cover)
+                if !intro.isEmpty || !countries.isEmpty || !actors.isEmpty || !note.isEmpty {
+                    return DoubanMeta(intro: intro.isEmpty ? subtitle : intro, countries: countries, actors: actors, note: note, cover: cover)
                 }
             }
+        }
+        return DoubanMeta(intro: "", countries: "", actors: "")
+    }
+
+    func searchDoubanId(title: String) async -> String? {
+        let baseTitle = title.components(separatedBy: " · ").first?
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? title
+        let query = baseTitle.isEmpty ? title : baseTitle
+        let key = TextFormat.titleKey(query)
+        guard !key.isEmpty else { return nil }
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+
+        if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)&start=0&count=10") {
+            var req = URLRequest(url: url)
+            req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
+            req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+            req.setValue(doubanApiReferer, forHTTPHeaderField: "Referer")
+            if let (data, _) = try? await session.data(for: req),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let items = root["items"] as? [[String: Any]] {
+                var fallbackId = ""
+                for row in items {
+                    let tt = ((row["target_type"] as? String) ?? "").lowercased()
+                    guard tt == "tv" || tt == "movie" else { continue }
+                    guard let target = row["target"] as? [String: Any] else { continue }
+                    let rawId = "\(row["target_id"] ?? target["id"] ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !rawId.isEmpty, rawId.allSatisfy(\.isNumber) else { continue }
+                    let rt = TextFormat.titleKey(TextFormat.plain(target["title"] as? String))
+                    if rt == key { return rawId }
+                    if fallbackId.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
+                        fallbackId = rawId
+                    }
+                }
+                if !fallbackId.isEmpty { return fallbackId }
+            }
+        }
+
+        if let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") {
+            var req = URLRequest(url: url)
+            req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            if let (data, _) = try? await session.data(for: req),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                var fallbackId = ""
+                for row in arr {
+                    let rawId = "\(row["id"] ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !rawId.isEmpty, rawId.allSatisfy(\.isNumber) else { continue }
+                    let rt = TextFormat.titleKey(TextFormat.plain(row["title"] as? String))
+                    let st = TextFormat.titleKey(TextFormat.plain(row["sub_title"] as? String))
+                    if rt == key || st == key { return rawId }
+                    if fallbackId.isEmpty && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
+                        fallbackId = rawId
+                    }
+                }
+                if !fallbackId.isEmpty { return fallbackId }
+            }
+        }
+        return nil
+    }
+
+    func fetchDoubanMeta(doubanId: String?, title: String) async -> DoubanMeta {
+        if let id = doubanId, !id.isEmpty, id.allSatisfy(\.isNumber) {
+            let meta = await fetchDoubanMeta(doubanId: id)
+            if !meta.intro.isEmpty || !meta.countries.isEmpty || !meta.actors.isEmpty || !meta.note.isEmpty {
+                return meta
+            }
+        }
+        if let foundId = await searchDoubanId(title: title) {
+            return await fetchDoubanMeta(doubanId: foundId)
         }
         return DoubanMeta(intro: "", countries: "", actors: "")
     }

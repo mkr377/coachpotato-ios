@@ -236,10 +236,48 @@ final class CatalogService {
         return nil
     }
 
+    private func parseWwwSuggest(data: Data, query: String) -> (id: String?, poster: String?) {
+        let key = TextFormat.titleKey(query)
+        guard !key.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cards = root["cards"] as? [[String: Any]] else { return (nil, nil) }
+        var fbId: String?
+        var fbPoster: String?
+        for card in cards.prefix(15) {
+            let type = ((card["type"] as? String) ?? "").lowercased()
+            let url = (card["url"] as? String) ?? ""
+            guard type == "movie" || type == "tv" || url.contains("/subject/") else { continue }
+            var id: String?
+            if let r = url.range(of: "/subject/[0-9]+", options: .regularExpression) {
+                id = String(url[r]).replacingOccurrences(of: "/subject/", with: "")
+            }
+            let rawCov = ((card["cover_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let poster = Self.normalizeDoubanPosterUrl(rawCov)
+            let pOpt = poster.isEmpty ? nil : poster
+            let rt = TextFormat.titleKey(TextFormat.plain(card["title"] as? String))
+            if rt == key { return (id, pOpt) }
+            if fbId == nil && fbPoster == nil && !rt.isEmpty && (rt.hasPrefix(key) || key.hasPrefix(rt)) {
+                fbId = id
+                fbPoster = pOpt
+            }
+        }
+        return (fbId, fbPoster)
+    }
+
     private func searchDoubanIdOnce(query: String) async -> String? {
         let key = TextFormat.titleKey(query)
         guard !key.isEmpty else { return nil }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+
+        if let url = URL(string: "https://www.douban.com/j/search_suggest?q=\(encoded)") {
+            var req = URLRequest(url: url)
+            req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://www.douban.com/", forHTTPHeaderField: "Referer")
+            if let (data, _) = try? await session.data(for: req),
+               let id = parseWwwSuggest(data: data, query: query).id, !id.isEmpty {
+                return id
+            }
+        }
 
         if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/movie?q=\(encoded)&start=0&count=10") {
             var req = URLRequest(url: url)
@@ -332,6 +370,16 @@ final class CatalogService {
             let key = TextFormat.titleKey(query)
             guard !key.isEmpty else { continue }
             let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+            if let url = URL(string: "https://www.douban.com/j/search_suggest?q=\(encoded)") {
+                var req = URLRequest(url: url)
+                req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://www.douban.com/", forHTTPHeaderField: "Referer")
+                if let (data, _) = try? await session.data(for: req),
+                   let poster = parseWwwSuggest(data: data, query: query).poster, !poster.isEmpty {
+                    posterCache.setObject(poster as NSString, forKey: cacheKey as NSString)
+                    return poster
+                }
+            }
             if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/movie?q=\(encoded)&start=0&count=10") {
                 var req = URLRequest(url: url)
                 req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")

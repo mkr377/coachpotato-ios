@@ -341,14 +341,18 @@ final class LibraryStore: ObservableObject {
         triggerAutoSyncIfEnabled()
     }
 
+    static var isDavBackedOff: Bool {
+        Date().timeIntervalSince1970 < UserDefaults.standard.double(forKey: "coachpotato_dav_backoff_until")
+    }
+
     private var autoSyncTask: Task<Void, Never>?
 
     func triggerAutoSyncIfEnabled() {
-        guard davConfig.enabled, !davConfig.url.isEmpty else { return }
+        guard davConfig.enabled, !davConfig.url.isEmpty, !Self.isDavBackedOff else { return }
         autoSyncTask?.cancel()
         autoSyncTask = Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if Task.isCancelled { return }
+            if Task.isCancelled || Self.isDavBackedOff { return }
             let (cfg, favs, hist, clearedAt, delFavs) = await MainActor.run {
                 (self.davConfig, self.favorites, self.history, self.historyClearedAt, self.deletedFavorites)
             }

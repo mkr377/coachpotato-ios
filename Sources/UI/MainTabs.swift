@@ -1649,7 +1649,7 @@ struct ProfileTabView: View {
                     Text("coachpotato")
                         .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(inkColor)
-                    Text("0.5.46")
+                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.48")
                         .font(.system(size: 12))
                         .foregroundStyle(secondaryColor)
                         .padding(.top, 4)

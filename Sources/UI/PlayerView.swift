@@ -412,6 +412,9 @@ struct PlayerScreen: View {
         }
         .sheet(isPresented: $showLandscapeEpisodesSheet) { landscapeEpisodesSheet }
         .onAppear { setupAndStart() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            saveWatch()
+        }
         .onDisappear { cleanup() }
     }
 
@@ -1156,6 +1159,7 @@ struct PlayerScreen: View {
         isClosed = true
         if isFullscreen { toggleFullscreen(false) }
         saveWatch()
+        library.triggerAutoSyncIfEnabled()
         if let obs = timeObserver {
             player.removeTimeObserver(obs)
             timeObserver = nil

@@ -817,7 +817,7 @@ final class CatalogService {
         }
     }
 
-    private struct DavRow: Codable {
+    private struct DavRow: Codable, Equatable {
         let kind: String // "f" | "h" | "c"
         let key: String
         let title: String
@@ -835,6 +835,17 @@ final class CatalogService {
         let rows: [DavRow]
         let device: String?
         let published: Int64?
+    }
+
+    private static func davPriorURL(root: String, user: String) -> URL? {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Coachpotato", isDirectory: true) else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let raw = Data("\(root)\n\(user)".utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return dir.appendingPathComponent("dav_prior_\(raw.prefix(48)).json")
     }
 
     private static func davDeviceId() -> String {
@@ -895,7 +906,10 @@ final class CatalogService {
 
         func fail(_ stage: String, _ code: Int) -> NSError {
             let msg: String
-            if code == 401 || code == 403 {
+            if code == 429 || code == 503 {
+                UserDefaults.standard.set(Date().timeIntervalSince1970 + 600, forKey: "coachpotato_dav_backoff_until")
+                msg = "WebDAV 服务临时限流(HTTP 503)，已暂停自动重试，请稍候约10分钟恢复"
+            } else if code == 401 || code == 403 {
                 msg = "WebDAV \(stage)鉴权失败(HTTP \(code))，请检查用户名和应用专用密码"
             } else if code == 409 {
                 msg = "WebDAV \(stage)目录不存在(HTTP 409)，请检查上级目录"
@@ -929,22 +943,42 @@ final class CatalogService {
             fileNames.insert(nsXml.substring(with: m.range(at: 1)))
         }
 
+        let deviceId = Self.davDeviceId()
+        let ownName = "\(deviceId).json"
+        let ownPrefix = String(deviceId.prefix(16))
+        let priorFile = Self.davPriorURL(root: rootURL.absoluteString, user: user)
+        let priorRows: [DavRow]? = {
+            guard let pf = priorFile,
+                  let data = try? Data(contentsOf: pf),
+                  let doc = try? JSONDecoder().decode(DavDocument.self, from: data) else { return nil }
+            return doc.rows.sorted { "\($0.kind):\($0.key)" < "\($1.kind):\($1.key)" }
+        }()
+        let staleRevisions = fileNames.filter { $0 != ownName && $0.hasPrefix(ownPrefix) }.sorted()
+
         var mergedRows: [String: DavRow] = [:]
         func absorb(_ row: DavRow) {
             let id = "\(row.kind):\(row.key)"
-            if let old = mergedRows[id], old.time >= row.time { return }
+            if let old = mergedRows[id] {
+                if old.time >= row.time { return }
+                if row.kind == "h", old.episode == row.episode, old.seconds == row.seconds, abs(old.time - row.time) <= 1 { return }
+            }
             mergedRows[id] = row
         }
 
-        for name in fileNames.prefix(64) {
+        if let prior = priorRows {
+            for r in prior { absorb(r) }
+        }
+
+        for name in fileNames.sorted().prefix(64) {
+            if priorRows != nil && (name == ownName || name.hasPrefix(ownPrefix)) { continue }
             guard let fileURL = URL(string: name, relativeTo: rootURL)?.absoluteURL else { continue }
             let (gc, gd) = try await send("GET", fileURL)
+            if gc == 429 || gc == 503 { throw fail("读取设备文件", gc) }
             if gc == 200, let doc = try? JSONDecoder().decode(DavDocument.self, from: gd) {
                 for r in doc.rows { absorb(r) }
             }
         }
 
-        let deviceId = Self.davDeviceId()
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
         for fav in favorites {
@@ -971,13 +1005,26 @@ final class CatalogService {
         let allRows = mergedRows.values.sorted { "\($0.kind):\($0.key)" < "\($1.kind):\($1.key)" }
         let outDoc = DavDocument(version: 1, rows: allRows, device: deviceId, published: nowMs)
         let encoded = try JSONEncoder().encode(outDoc)
-        let ownURL = URL(string: "\(deviceId).json", relativeTo: rootURL)!.absoluteURL
-        var (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
-        if putCode == 409 || putCode == 412 {
-            _ = try? await send("DELETE", ownURL)
-            (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+
+        let unchanged = (priorRows != nil && staleRevisions.isEmpty && allRows == priorRows && fileNames.contains(ownName))
+        if !unchanged {
+            let ownURL = URL(string: ownName, relativeTo: rootURL)!.absoluteURL
+            var (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+            if putCode == 409 || putCode == 412 {
+                _ = try? await send("DELETE", ownURL)
+                (putCode, _) = try await send("PUT", ownURL, body: encoded, contentType: "application/json")
+            }
+            guard [200, 201, 204].contains(putCode) else { throw fail("写入", putCode) }
+            for stale in staleRevisions.prefix(4) {
+                if let staleURL = URL(string: stale, relativeTo: rootURL)?.absoluteURL {
+                    _ = try? await send("DELETE", staleURL)
+                }
+            }
         }
-        guard [200, 201, 204].contains(putCode) else { throw fail("写入", putCode) }
+        if let pf = priorFile {
+            try? encoded.write(to: pf, options: .atomic)
+        }
+        UserDefaults.standard.removeObject(forKey: "coachpotato_dav_backoff_until")
 
         // Rebuild visible favorites & history from merged rows (compatible with Desktop & Android)
         let clearTime = allRows.filter { $0.kind == "c" }.map(\.time).max() ?? -1

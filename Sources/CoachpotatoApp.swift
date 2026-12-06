@@ -360,7 +360,8 @@ struct RootTabView: View {
     private func autoSyncIfNeeded(force: Bool) {
         guard library.davConfig.enabled,
               !library.davConfig.url.isEmpty,
-              force || Date().timeIntervalSince(lastAutoSync) >= 15 else { return }
+              !LibraryStore.isDavBackedOff,
+              force || Date().timeIntervalSince(lastAutoSync) >= 180 else { return }
         lastAutoSync = Date()
         let cfg = library.davConfig
         let favs = library.favorites
@@ -384,7 +385,9 @@ struct RootTabView: View {
     }
 
     private func syncOnBackgroundExit() {
-        guard library.davConfig.enabled, !library.davConfig.url.isEmpty else { return }
+        guard library.davConfig.enabled,
+              !library.davConfig.url.isEmpty,
+              !LibraryStore.isDavBackedOff else { return }
         lastAutoSync = Date()
         let cfg = library.davConfig
         let favs = library.favorites

@@ -341,14 +341,18 @@ final class LibraryStore: ObservableObject {
         triggerAutoSyncIfEnabled()
     }
 
+    private var autoSyncTask: Task<Void, Never>?
+
     func triggerAutoSyncIfEnabled() {
         guard davConfig.enabled, !davConfig.url.isEmpty else { return }
-        let cfg = davConfig
-        let favs = favorites
-        let hist = history
-        let clearedAt = historyClearedAt
-        let delFavs = deletedFavorites
-        Task {
+        autoSyncTask?.cancel()
+        autoSyncTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if Task.isCancelled { return }
+            let (cfg, favs, hist, clearedAt, delFavs) = await MainActor.run {
+                (self.davConfig, self.favorites, self.history, self.historyClearedAt, self.deletedFavorites)
+            }
+            guard cfg.enabled, !cfg.url.isEmpty else { return }
             if let res = try? await CatalogService.shared.syncWebDav(
                 config: cfg,
                 favorites: favs,

@@ -123,6 +123,7 @@ final class DirectPlayCoordinator: ObservableObject {
             let title: MediaTitle
             let source: VideoSource
             let lines: [MediaLine]
+            let lineIndex: Int
             let bps: Double
         }
 
@@ -130,6 +131,8 @@ final class DirectPlayCoordinator: ObservableObject {
             let keyword = item.name
             let targetKey = TextFormat.titleKey(keyword)
             var candidates: [VerifiedCandidate] = []
+            var goodCount = 0
+            let goodSpeedBps: Double = 150 * 1024
             let maxConcurrent = 4
             var nextIdx = 0
 
@@ -145,17 +148,25 @@ final class DirectPlayCoordinator: ObservableObject {
                             if Task.isCancelled || found.isEmpty { return nil }
                             let picked = found.first(where: { TextFormat.titleKey($0.name) == targetKey }) ?? found[0]
                             let lines = try await CatalogService.shared.fetchLines(source: src, item: picked)
-                            if Task.isCancelled { return nil }
-                            guard let firstEp = lines.first?.episodes.first else { return nil }
-                            let bps = (try? await CatalogService.shared.probeSpeed(mediaUrl: firstEp.url)) ?? 0
-                            if Task.isCancelled { return nil }
+                            if Task.isCancelled || lines.isEmpty { return nil }
                             var merged = picked
                             if merged.cover.isEmpty { merged.cover = item.cover }
                             if merged.summary.isEmpty { merged.summary = item.summary }
                             if merged.countries.isEmpty { merged.countries = item.countries }
                             if merged.actors.isEmpty { merged.actors = item.actors }
                             if merged.note.isEmpty { merged.note = item.note }
-                            return VerifiedCandidate(title: merged, source: src, lines: lines, bps: bps)
+                            for (li, line) in lines.prefix(3).enumerated() {
+                                if Task.isCancelled { return nil }
+                                guard let firstEp = line.episodes.first else { continue }
+                                do {
+                                    let bps = try await CatalogService.shared.probeSpeed(mediaUrl: firstEp.url)
+                                    if Task.isCancelled { return nil }
+                                    return VerifiedCandidate(title: merged, source: src, lines: lines, lineIndex: li, bps: bps)
+                                } catch {
+                                    continue
+                                }
+                            }
+                            return nil
                         } catch {
                             return nil
                         }
@@ -175,14 +186,15 @@ final class DirectPlayCoordinator: ObservableObject {
                     }
                     if let cand = result {
                         candidates.append(cand)
-                        let count = candidates.count
+                        if cand.bps >= goodSpeedBps { goodCount += 1 }
+                        let count = goodCount > 0 ? goodCount : candidates.count
                         await MainActor.run {
                             if self.runId == myRunId {
                                 self.foundCount = count
                                 self.statusText = "正在手摇寻源测速… (已就绪 \(count)\(goalLabel))"
                             }
                         }
-                        if stopGoal > 0 && count >= stopGoal {
+                        if stopGoal > 0 && (goodCount >= stopGoal || candidates.count >= stopGoal * 2) {
                             group.cancelAll()
                             break
                         }
@@ -210,7 +222,7 @@ final class DirectPlayCoordinator: ObservableObject {
                         title: best.title,
                         source: best.source,
                         initialLines: best.lines,
-                        initialLineIndex: 0,
+                        initialLineIndex: best.lineIndex,
                         initialEpisodeIndex: 0,
                         startSeconds: 0,
                         isOffline: false,

@@ -744,35 +744,108 @@ final class CatalogService {
     // MARK: - Preflight & Speed Probe (512 KB / 1.2s)
 
     func probeSpeed(mediaUrl: String) async throws -> Double {
-        guard let url = URL(string: mediaUrl) else { throw URLError(.badURL) }
-        var target = url
+        guard let initialURL = URL(string: mediaUrl) else { throw URLError(.badURL) }
+        var currentURL = initialURL
+        var target = initialURL
+        var isEncrypted = false
+
         if mediaUrl.lowercased().contains(".m3u8") {
-            let (text, finalURL) = try await fetchText(url: url)
-            guard text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") else {
-                throw NSError(domain: "Coachpotato", code: -6, userInfo: [NSLocalizedDescriptionKey: "无效 M3U8"])
-            }
-            if let seg = firstMediaLine(text: text, base: finalURL) {
-                if seg.absoluteString.lowercased().contains(".m3u8") {
-                    let (subText, subFinal) = try await fetchText(url: seg)
-                    if let ts = firstMediaLine(text: subText, base: subFinal) { target = ts }
-                } else {
-                    target = seg
+            var resolved = false
+            for _ in 0..<4 {
+                let (text, finalURL) = try await fetchText(url: currentURL)
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("#EXTM3U") else {
+                    throw NSError(domain: "Coachpotato", code: -6, userInfo: [NSLocalizedDescriptionKey: "无效 M3U8"])
                 }
+                var isVariant = false
+                var keyURL: URL? = nil
+                var segments: [URL] = []
+                for raw in trimmed.components(separatedBy: .newlines) {
+                    let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                        isVariant = true
+                    } else if line.hasPrefix("#EXT-X-KEY:"), keyURL == nil,
+                              !line.uppercased().contains("METHOD=NONE"),
+                              let r1 = line.range(of: "URI=\""),
+                              let r2 = line.range(of: "\"", range: r1.upperBound..<line.endIndex) {
+                        let uriStr = String(line[r1.upperBound..<r2.lowerBound])
+                        keyURL = URL(string: uriStr, relativeTo: finalURL)?.absoluteURL
+                    } else if !line.isEmpty && !line.hasPrefix("#"),
+                              let u = URL(string: line, relativeTo: finalURL)?.absoluteURL {
+                        segments.append(u)
+                        if isVariant || segments.count >= 4 { break }
+                    }
+                }
+                guard !segments.isEmpty else {
+                    throw NSError(domain: "Coachpotato", code: -6, userInfo: [NSLocalizedDescriptionKey: "清单无媒体分段"])
+                }
+                if isVariant || segments[0].absoluteString.lowercased().contains(".m3u8") {
+                    currentURL = segments[0]
+                    continue
+                }
+                if let kURL = keyURL {
+                    isEncrypted = true
+                    var kReq = URLRequest(url: kURL)
+                    kReq.timeoutInterval = 6
+                    kReq.setValue(ua, forHTTPHeaderField: "User-Agent")
+                    let (kData, kResp) = try await session.data(for: kReq)
+                    if let http = kResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        throw NSError(domain: "Coachpotato", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "密钥 HTTP \(http.statusCode)"])
+                    }
+                    guard kData.count >= 16 else {
+                        throw NSError(domain: "Coachpotato", code: -8, userInfo: [NSLocalizedDescriptionKey: "解密密钥无效"])
+                    }
+                }
+                target = segments.count >= 3 ? segments[2] : (segments.count == 2 ? segments[1] : segments[0])
+                resolved = true
+                break
+            }
+            if !resolved {
+                throw NSError(domain: "Coachpotato", code: -6, userInfo: [NSLocalizedDescriptionKey: "清单嵌套过深"])
             }
         }
+
         var req = URLRequest(url: target)
+        req.timeoutInterval = 8
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.setValue("bytes=0-524287", forHTTPHeaderField: "Range")
         let start = Date()
-        let (data, resp) = try await session.data(for: req)
+        let (byteStream, resp) = try await session.bytes(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "Coachpotato", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
-        guard !data.isEmpty else {
-            throw NSError(domain: "Coachpotato", code: -7, userInfo: [NSLocalizedDescriptionKey: "首段为空"])
+        var prefix = Data()
+        prefix.reserveCapacity(256)
+        var totalBytes = 0
+        let maxBytes = 524_288
+        for try await byte in byteStream {
+            if prefix.count < 256 { prefix.append(byte) }
+            totalBytes += 1
+            if totalBytes >= maxBytes { break }
+            if totalBytes >= 8192 && (totalBytes & 4095) == 0 && Date().timeIntervalSince(start) >= 1.2 {
+                break
+            }
+        }
+        guard totalBytes >= 8 else {
+            throw NSError(domain: "Coachpotato", code: -7, userInfo: [NSLocalizedDescriptionKey: "分段为空"])
+        }
+        if let textPrefix = String(data: prefix, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           textPrefix.hasPrefix("<!doctype") || textPrefix.hasPrefix("<html") || textPrefix.hasPrefix("{") || textPrefix.hasPrefix("[") {
+            throw NSError(domain: "Coachpotato", code: -7, userInfo: [NSLocalizedDescriptionKey: "返回非视频数据"])
+        }
+        if !isEncrypted && prefix.count >= 4 {
+            let b0 = prefix[0], b1 = prefix[1], b2 = prefix[2], b3 = prefix[3]
+            let disguisedImage = (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47)
+                || (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF)
+                || (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38)
+                || (b0 == 0x42 && b1 == 0x4D)
+            if disguisedImage {
+                throw NSError(domain: "Coachpotato", code: -9, userInfo: [NSLocalizedDescriptionKey: "图片伪装分片不兼容"])
+            }
         }
         let elapsed = max(0.05, Date().timeIntervalSince(start))
-        return Double(data.count) / elapsed
+        let weight = totalBytes < 65536 ? Double(totalBytes) / 65536.0 : 1.0
+        return (Double(totalBytes) / elapsed) * weight
     }
 
     private func fetchText(url: URL) async throws -> (String, URL) {

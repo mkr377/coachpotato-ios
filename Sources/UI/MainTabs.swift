@@ -367,7 +367,9 @@ struct SearchHistoryChipsCard: View {
 
 struct HomeTabView: View {
     let resetToken: UUID
+    let isActiveTab: Bool
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
     @State private var path = NavigationPath()
     @State private var channel: CatalogService.HotChannel = .tv
     @State private var area: String = "全部地区"
@@ -602,7 +604,7 @@ struct HomeTabView: View {
                                             Button {
                                                 searchFocused = false
                                                 dismissKeyboard()
-                                                path.append(AppRoute.detail(item))
+                                                directPlay.startDirectPlay(for: item, library: library)
                                             } label: {
                                                 PosterCardView(title: item)
                                             }
@@ -685,6 +687,11 @@ struct HomeTabView: View {
             searchFocused = false
             searchText = ""
             if !path.isEmpty { path = NavigationPath() }
+        }
+        .onChange(of: directPlay.pendingChangeSourceQuery) { q in
+            guard isActiveTab, let q, !q.isEmpty else { return }
+            directPlay.pendingChangeSourceQuery = nil
+            path.append(AppRoute.aggregateSearch(q))
         }
         .task(id: filterKey) { await reloadHot() }
     }
@@ -905,6 +912,7 @@ struct CatalogDetailScreen: View {
 struct PosterSearchScreen: View {
     let initialQuery: String
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
     @State private var query = ""
     @State private var posters: [MediaTitle] = []
     @State private var pending = 0
@@ -955,7 +963,9 @@ struct PosterSearchScreen: View {
                     ScrollView {
                         LazyVGrid(columns: cols, spacing: 12) {
                             ForEach(posters) { item in
-                                NavigationLink(value: AppRoute.detail(item)) {
+                                Button {
+                                    directPlay.startDirectPlay(for: item, library: library)
+                                } label: {
                                     PosterCardView(title: item)
                                 }
                                 .buttonStyle(.plain)
@@ -1470,7 +1480,9 @@ struct AggregateSearchScreen: View {
 
 struct FavoritesTabView: View {
     let resetToken: UUID
+    let isActiveTab: Bool
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
     @State private var path = NavigationPath()
     @State private var syncing = false
     @State private var activePlayer: PlayerLaunch?
@@ -1576,31 +1588,15 @@ struct FavoritesTabView: View {
         .onChange(of: resetToken) { _ in
             if !path.isEmpty { path = NavigationPath() }
         }
+        .onChange(of: directPlay.pendingChangeSourceQuery) { q in
+            guard isActiveTab, let q, !q.isEmpty else { return }
+            directPlay.pendingChangeSourceQuery = nil
+            path.append(AppRoute.aggregateSearch(q))
+        }
     }
 
     private func openFavorite(_ item: MediaTitle) {
-        let wk = TextFormat.titleKey(item.name)
-        if let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }) {
-            if let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName) {
-                var target = rec.title
-                if target.cover.isEmpty { target.cover = item.cover }
-                activePlayer = PlayerLaunch(
-                    title: target,
-                    source: src,
-                    initialLines: [],
-                    initialLineIndex: 0,
-                    initialEpisodeIndex: 0,
-                    startSeconds: rec.seconds,
-                    isOffline: false,
-                    resumeEpisodeName: rec.episodeName,
-                    resumeLineName: rec.lineName
-                )
-                return
-            }
-            path.append(AppRoute.aggregateSearch(rec.title.name))
-            return
-        }
-        path.append(AppRoute.detail(item))
+        directPlay.startDirectPlay(for: item, library: library)
     }
 
     private func watchSummary(for item: MediaTitle) -> String? {

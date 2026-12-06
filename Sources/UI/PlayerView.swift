@@ -14,6 +14,7 @@ struct PlayerLaunch: Identifiable, Hashable {
     let isOffline: Bool
     var resumeEpisodeName: String = ""
     var resumeLineName: String = ""
+    var catalogItem: MediaTitle? = nil
 }
 
 /// Manages native iOS Picture-in-Picture (PiP) without causing SwiftUI view tree invalidations.
@@ -117,6 +118,12 @@ struct PlayerScreen: View {
     @State private var showBatchSheet = false
     @State private var showDownloadsSheet = false
     @State private var showLandscapeEpisodesSheet = false
+    @State private var showIntroSheet = false
+    @State private var introText = ""
+    @State private var introCountries = ""
+    @State private var introActors = ""
+    @State private var introLoading = false
+    @State private var introFetchedDoubanId = ""
     @State private var selectedBatch = Set<Int>()
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
@@ -188,24 +195,41 @@ struct PlayerScreen: View {
                     }
 
                     if !isFullscreen {
-                        VStack(alignment: .leading, spacing: 0) {
-                            // Row 1: Title (20pt Bold INK) + Bookmark (48x48 BLUE)
-                            HStack(alignment: .center, spacing: 4) {
-                                Text(effectiveTitle.name + (currentEpisode.map { " · \($0.name)" } ?? ""))
-                                    .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(inkColor)
-                                    .lineLimit(2)
-                                Spacer(minLength: 4)
-                                Button {
-                                    library.toggleFavorite(effectiveTitle)
-                                } label: {
-                                    AndroidIcons.playerGlyph(.bookmark(filled: library.isFavorite(effectiveTitle)), color: brandBlue)
+                        ZStack(alignment: .bottom) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                // Row 1: Title (20pt Bold INK, no episode suffix) + 简介> + Bookmark (48x48 BLUE)
+                                HStack(alignment: .center, spacing: 6) {
+                                    Text(effectiveTitle.name)
+                                        .font(.system(size: 20, weight: .bold))
+                                        .foregroundStyle(inkColor)
+                                        .lineLimit(1)
+
+                                    Button {
+                                        withAnimation(.easeOut(duration: 0.24)) {
+                                            showIntroSheet = true
+                                        }
+                                        loadIntroMetaIfNeeded()
+                                    } label: {
+                                        Text("简介>")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(secondaryColor)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 6)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        library.toggleFavorite(effectiveTitle)
+                                    } label: {
+                                        AndroidIcons.playerGlyph(.bookmark(filled: library.isFavorite(effectiveTitle)), color: brandBlue)
+                                    }
+                                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 12))
                                 }
-                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 12))
-                            }
-                            .padding(.leading, 16)
-                            .padding(.trailing, 8)
-                            .padding(.top, 8)
+                                .padding(.leading, 16)
+                                .padding(.trailing, 8)
+                                .padding(.top, 8)
 
                             // Row 2: Source·Line button (13pt BLUE) + 下载 (12pt BLUE) + 换源 (12pt BLUE)
                             HStack(spacing: 0) {
@@ -352,8 +376,17 @@ struct PlayerScreen: View {
                             } else {
                                 Spacer()
                             }
+                            }
+                            .background(Color.white)
+
+                            if showIntroSheet {
+                                playerIntroSheet
+                                    .transition(.move(edge: .bottom))
+                                    .zIndex(20)
+                            }
                         }
-                        .background(Color.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
                     }
                 }
 
@@ -656,11 +689,114 @@ struct PlayerScreen: View {
 
     private func toggleFullscreen(_ enter: Bool) {
         activeDropdown = nil
+        if enter { showIntroSheet = false }
         showControls = true
         isFullscreen = enter
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             let mask: UIInterfaceOrientationMask = enter ? .landscape : .allButUpsideDown
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
+    }
+
+    private var playerIntroSheet: some View {
+        let base = launch.catalogItem ?? effectiveTitle
+        let cover = !base.cover.isEmpty ? base.cover : effectiveTitle.cover
+        let note = !base.note.isEmpty ? base.note : effectiveTitle.note
+        let displayCountries = !introCountries.isEmpty ? introCountries : (!base.countries.isEmpty ? base.countries : effectiveTitle.countries)
+        let displayActors = !introActors.isEmpty ? introActors : (!base.actors.isEmpty ? base.actors : effectiveTitle.actors)
+        let displayIntro = !introText.isEmpty ? introText : (!base.summary.isEmpty ? base.summary : effectiveTitle.summary)
+
+        return ZStack(alignment: .topTrailing) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 16) {
+                        RemotePosterImage(urlString: cover, titleName: effectiveTitle.name)
+                            .frame(width: 108, height: 156)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(effectiveTitle.name)
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(inkColor)
+                                .padding(.top, 2)
+                                .padding(.trailing, 32)
+
+                            if !note.isEmpty {
+                                Text(note)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(secondaryColor)
+                                    .padding(.top, 8)
+                            }
+
+                            if !displayCountries.isEmpty {
+                                Text("制片国家/地区：\(displayCountries)")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(secondaryColor)
+                                    .padding(.top, 8)
+                            }
+
+                            if !displayActors.isEmpty {
+                                Text("主演：\(displayActors)")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(secondaryColor)
+                                    .lineLimit(3)
+                                    .padding(.top, 4)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    Text("简介")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(inkColor)
+                        .padding(.top, 18)
+                        .padding(.bottom, 8)
+
+                    Text(displayIntro.isEmpty ? (introLoading ? "正在读取简介…" : "暂无简介") : displayIntro)
+                        .font(.system(size: 15))
+                        .foregroundStyle(secondaryColor)
+                        .lineSpacing(4)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 28)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.white)
+
+            Button {
+                withAnimation(.easeIn(duration: 0.20)) {
+                    showIntroSheet = false
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(secondaryColor)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(NeutralPressButtonStyle(cornerRadius: 12))
+            .padding(.top, 6)
+            .padding(.trailing, 8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white)
+    }
+
+    private func loadIntroMetaIfNeeded() {
+        let base = launch.catalogItem ?? effectiveTitle
+        let doubanId = base.key.hasPrefix("douban:") ? String(base.key.dropFirst(7)) : base.remoteId
+        guard !doubanId.isEmpty, doubanId.allSatisfy(\.isNumber), introFetchedDoubanId != doubanId else { return }
+        introFetchedDoubanId = doubanId
+        introLoading = true
+        Task {
+            let meta = await CatalogService.shared.fetchDoubanMeta(doubanId: doubanId)
+            await MainActor.run {
+                if !meta.intro.isEmpty { introText = meta.intro }
+                if !meta.countries.isEmpty { introCountries = meta.countries }
+                if !meta.actors.isEmpty { introActors = meta.actors }
+                introLoading = false
+            }
         }
     }
 

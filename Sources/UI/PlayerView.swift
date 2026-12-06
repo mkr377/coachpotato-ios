@@ -712,7 +712,7 @@ struct PlayerScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top, spacing: 16) {
-                        RemotePosterImage(urlString: cover, titleName: effectiveTitle.name)
+                        RemotePosterImage(urlString: cover, titleName: effectiveTitle.name, preferDouban: true)
                             .frame(width: 108, height: 156)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
 

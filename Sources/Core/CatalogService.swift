@@ -534,15 +534,24 @@ final class CatalogService {
     /// Seamless fallback when a saved history source host is reset/down: concurrently find the first working source with matching title & playable stream.
     func findWorkingFallback(titleName: String, excludeApi: String, sources: [VideoSource]) async -> (source: VideoSource, title: MediaTitle, lines: [MediaLine])? {
         let workTitle = titleName.components(separatedBy: " · ").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? titleName
+        let strippedYear = workTitle.replacingOccurrences(of: "\\s*(?:19|20)\\d{2}\\s*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let wk = TextFormat.titleKey(workTitle)
+        let wkAlt = TextFormat.titleKey(strippedYear)
         let pool = sources.filter { $0.enabled && $0.api != excludeApi }
         guard !pool.isEmpty, !wk.isEmpty else { return nil }
 
         return await withTaskGroup(of: (VideoSource, MediaTitle, [MediaLine])?.self) { group in
             for src in pool {
                 group.addTask {
-                    guard let found = try? await self.search(source: src, keyword: workTitle),
-                          let picked = found.first(where: { TextFormat.titleKey($0.name) == wk }) ?? found.first,
+                    var found = (try? await self.search(source: src, keyword: workTitle)) ?? []
+                    if found.isEmpty && !strippedYear.isEmpty && strippedYear != workTitle {
+                        found = (try? await self.search(source: src, keyword: strippedYear)) ?? []
+                    }
+                    guard !found.isEmpty,
+                          let picked = found.first(where: { let k = TextFormat.titleKey($0.name); return k == wk || (!wkAlt.isEmpty && k == wkAlt) })
+                              ?? found.first(where: { let k = TextFormat.titleKey($0.name); return !wkAlt.isEmpty && (k.contains(wkAlt) || wkAlt.contains(k)) })
+                              ?? found.first,
                           let lines = try? await self.fetchLines(source: src, item: picked),
                           let firstEp = lines.first?.episodes.first,
                           (try? await self.probeSpeed(mediaUrl: firstEp.url)) != nil else {

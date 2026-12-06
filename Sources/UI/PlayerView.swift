@@ -1082,7 +1082,8 @@ struct PlayerScreen: View {
                   (localDl.status == "done" || localDl.status == "downloading"),
                   let localStream = downloader.streamURL(for: localDl.id) {
             playURL = localStream
-        } else if forceProxy, let handle = downloader.openLiveStream(mediaUrl: ep.url, startSeconds: startSec) {
+        } else if (forceProxy || ep.url.lowercased().contains(".m3u8")),
+                  let handle = downloader.openLiveStream(mediaUrl: ep.url, startSeconds: startSec) {
             liveHandle = handle
             playURL = handle.url
         } else if let u = URL(string: ep.url) {

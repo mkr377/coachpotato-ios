@@ -583,12 +583,20 @@ final class DownloadEngine: ObservableObject {
             var seq: Int64 = 0
             var dur: Double = 4.0
             var nextIsVariant = false
-            var segments: [HlsSegment] = []
+            var blocks: [[HlsSegment]] = []
+            var currentBlock: [HlsSegment] = []
+            var discontinuityCount = 0
 
             for raw in clean.components(separatedBy: .newlines) {
                 let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if line.isEmpty { continue }
-                if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
+                if line == "#EXT-X-DISCONTINUITY" {
+                    discontinuityCount += 1
+                    if !currentBlock.isEmpty {
+                        blocks.append(currentBlock)
+                        currentBlock = []
+                    }
+                } else if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
                     seq = Int64(line.dropFirst("#EXT-X-MEDIA-SEQUENCE:".count).trimmingCharacters(in: .whitespaces)) ?? seq
                 } else if line.hasPrefix("#EXTINF:") {
                     let dp = line.dropFirst("#EXTINF:".count).split(separator: ",").first ?? ""
@@ -609,16 +617,78 @@ final class DownloadEngine: ObservableObject {
                         if variant == nil { variant = target }
                         nextIsVariant = false
                     } else {
-                        segments.append(HlsSegment(url: target, keyURL: keyURL, iv: iv, seq: seq, duration: dur))
+                        currentBlock.append(HlsSegment(url: target, keyURL: keyURL, iv: iv, seq: seq, duration: dur))
                         seq += 1
                         dur = 4.0
                     }
                 }
             }
+            if !currentBlock.isEmpty { blocks.append(currentBlock) }
+            let segments = Self.filterHlsAdBlocks(blocks: blocks, discontinuityCount: discontinuityCount)
             if let v = variant, segments.isEmpty { cur = v; continue }
             return HlsPlan(initURL: initURL, segments: segments)
         }
         throw NSError(domain: "Coachpotato", code: -21, userInfo: [NSLocalizedDescriptionKey: "M3U8 嵌套过深"])
+    }
+
+    private static func parentDir(of url: URL) -> String {
+        let dir = url.deletingLastPathComponent().absoluteString.lowercased()
+        return dir
+    }
+
+    private static func isExactIntSec(_ d: Double) -> Bool {
+        d >= 2.0 && abs(d - d.rounded()) < 1e-3
+    }
+
+    private static func hasAdPathHint(_ url: URL) -> Bool {
+        let p = url.path.lowercased()
+        return p.contains("/ad/") || p.contains("/ads/") || p.contains("adjump") || p.contains("guanggao")
+    }
+
+    private static func filterHlsAdBlocks(blocks: [[HlsSegment]], discontinuityCount: Int) -> [HlsSegment] {
+        let all = blocks.flatMap { $0 }
+        guard discontinuityCount > 0, blocks.count >= 2, all.count >= 20 else { return all }
+        let totalDur = all.reduce(0.0) { $0 + $1.duration }
+        guard totalDur >= 180 else { return all }
+
+        var dirCounts: [String: Int] = [:]
+        var exactIntCount = 0
+        for seg in all {
+            let dir = parentDir(of: seg.url)
+            dirCounts[dir, default: 0] += 1
+            if isExactIntSec(seg.duration) { exactIntCount += 1 }
+        }
+        guard let dominant = dirCounts.max(by: { $0.value < $1.value }) else { return all }
+        let domRatio = Double(dominant.value) / Double(all.count)
+        let intRatio = Double(exactIntCount) / Double(all.count)
+
+        var kept: [HlsSegment] = []
+        kept.reserveCapacity(all.count)
+        var removedDur = 0.0
+        for (i, block) in blocks.enumerated() {
+            let bDur = block.reduce(0.0) { $0 + $1.duration }
+            let isMiddle = i > 0 && i < blocks.count - 1
+            var isAd = false
+            if bDur >= 4.0 && bDur <= 45.0 && block.count >= 1 && block.count <= 12 {
+                if block.allSatisfy({ hasAdPathHint($0.url) }) {
+                    isAd = true
+                } else if domRatio >= 0.75 && block.allSatisfy({ parentDir(of: $0.url) != dominant.key }) {
+                    isAd = true
+                } else if isMiddle && intRatio < 0.20 && block.count >= 4 {
+                    let head = block.dropLast()
+                    if let first = head.first, isExactIntSec(first.duration) {
+                        let target = first.duration.rounded()
+                        if head.allSatisfy({ isExactIntSec($0.duration) && abs($0.duration.rounded() - target) < 1e-3 }) {
+                            isAd = true
+                        }
+                    }
+                }
+            }
+            if isAd { removedDur += bDur }
+            else { kept.append(contentsOf: block) }
+        }
+        guard removedDur > 0, removedDur <= totalDur * 0.15, kept.count >= 10 else { return all }
+        return kept
     }
 
     func fetchText(url: URL) async throws -> (String, URL) {

@@ -241,7 +241,7 @@ final class CatalogService {
         guard !key.isEmpty else { return nil }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
 
-        if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)&start=0&count=10") {
+        if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/movie?q=\(encoded)&start=0&count=10") {
             var req = URLRequest(url: url)
             req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
             req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")
@@ -332,7 +332,7 @@ final class CatalogService {
             let key = TextFormat.titleKey(query)
             guard !key.isEmpty else { continue }
             let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)&start=0&count=10") {
+            if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/movie?q=\(encoded)&start=0&count=10") {
                 var req = URLRequest(url: url)
                 req.setValue("application/json,text/plain,*/*", forHTTPHeaderField: "Accept")
                 req.setValue(doubanApiUA, forHTTPHeaderField: "User-Agent")

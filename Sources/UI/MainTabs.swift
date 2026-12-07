@@ -2041,7 +2041,8 @@ struct HistoryListView: View {
     }
 
     private func openHistoryRecord(_ rec: WatchRecord) {
-        if let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName) {
+        let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName)
+        if src != nil || library.sources.contains(where: \.enabled) {
             activePlayer = PlayerLaunch(
                 title: rec.title,
                 source: src,

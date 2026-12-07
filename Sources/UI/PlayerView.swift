@@ -112,6 +112,7 @@ struct PlayerScreen: View {
     @State private var isSeeking = false
     @State private var seekToken = 0
     @State private var usedProxyFallback = false
+    @State private var usedSourceFallback = false
     @State private var playbackRate: Float = 1.0
     @State private var isFullscreen = false
     @State private var showControls = true
@@ -934,9 +935,53 @@ struct PlayerScreen: View {
                 } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                     loadingText = "正在缓冲视频…"
                 } else if item.status == .failed {
-                    if !usedProxyFallback, let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1") {
+                    if !usedProxyFallback, let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1"), liveHandle == nil {
                         usedProxyFallback = true
                         playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: true)
+                    } else if !usedSourceFallback && !launch.isOffline {
+                        usedSourceFallback = true
+                        let resumeSec = max(currentSeconds, pendingResumeSeconds)
+                        let wantEpName = currentEpisode?.name ?? launch.resumeEpisodeName
+                        let exclude = effectiveTitle.sourceApi.isEmpty ? (launch.source?.api ?? "") : effectiveTitle.sourceApi
+                        let errMsg = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
+                        loadingText = "原片源视频流异常，正在自动切换可用片源…"
+                        errorText = ""
+                        Task {
+                            if let fallback = await CatalogService.shared.findWorkingFallback(
+                                titleName: effectiveTitle.name,
+                                excludeApi: exclude,
+                                sources: library.sources
+                            ) {
+                                await MainActor.run {
+                                    guard !isClosed else { return }
+                                    var merged = fallback.title
+                                    if merged.cover.isEmpty { merged.cover = effectiveTitle.cover }
+                                    resolvedTitle = merged
+                                    lines = fallback.lines
+                                    var targetLine = 0
+                                    var targetEp = 0
+                                    let wantEp = TextFormat.titleKey(wantEpName)
+                                    if !wantEp.isEmpty {
+                                        outer: for (li, l) in fallback.lines.enumerated() {
+                                            for (ei, ep) in l.episodes.enumerated() {
+                                                if TextFormat.titleKey(ep.name) == wantEp {
+                                                    targetLine = li; targetEp = ei
+                                                    break outer
+                                                }
+                                            }
+                                        }
+                                    }
+                                    lineIndex = targetLine; episodeIndex = targetEp
+                                    playCurrent(seekTo: resumeSec)
+                                }
+                            } else {
+                                await MainActor.run {
+                                    guard !isClosed else { return }
+                                    loadingText = ""
+                                    errorText = errMsg
+                                }
+                            }
+                        }
                     } else {
                         loadingText = ""
                         errorText = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
@@ -1041,6 +1086,7 @@ struct PlayerScreen: View {
                                 targetSec = 0
                             }
                             lineIndex = targetLine; episodeIndex = targetEp
+                            usedSourceFallback = true
                             playCurrent(seekTo: targetSec)
                         }
                     } else {
@@ -1048,6 +1094,48 @@ struct PlayerScreen: View {
                             loadingText = ""
                             errorText = error.localizedDescription
                         }
+                    }
+                }
+            }
+        } else if !launch.isOffline {
+            Task {
+                await MainActor.run { loadingText = "原片源未启用，正在自动切换可用片源…" }
+                if let fallback = await CatalogService.shared.findWorkingFallback(
+                    titleName: launch.title.name,
+                    excludeApi: "",
+                    sources: library.sources
+                ) {
+                    await MainActor.run {
+                        guard !isClosed else { return }
+                        var merged = fallback.title
+                        if merged.cover.isEmpty { merged.cover = launch.title.cover }
+                        resolvedTitle = merged
+                        lines = fallback.lines
+                        var targetLine = 0
+                        var targetEp = 0
+                        var targetSec = launch.startSeconds
+                        let wantEp = TextFormat.titleKey(launch.resumeEpisodeName)
+                        if !wantEp.isEmpty {
+                            outer: for (li, l) in fallback.lines.enumerated() {
+                                for (ei, ep) in l.episodes.enumerated() {
+                                    if TextFormat.titleKey(ep.name) == wantEp {
+                                        targetLine = li; targetEp = ei
+                                        break outer
+                                    }
+                                }
+                            }
+                        } else {
+                            targetSec = 0
+                        }
+                        lineIndex = targetLine; episodeIndex = targetEp
+                        usedSourceFallback = true
+                        playCurrent(seekTo: targetSec)
+                    }
+                } else {
+                    await MainActor.run {
+                        guard !isClosed else { return }
+                        loadingText = ""
+                        errorText = "暂未找到可用片源，请点击换源手动选择"
                     }
                 }
             }

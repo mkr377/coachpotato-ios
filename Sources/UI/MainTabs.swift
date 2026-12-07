@@ -1945,6 +1945,7 @@ struct DownloadsManageView: View {
 
 struct HistoryListView: View {
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
     @State private var activePlayer: PlayerLaunch?
     @State private var fallbackQuery: String?
     @State private var anchorFrames = AnchorFrameStore()
@@ -2041,22 +2042,7 @@ struct HistoryListView: View {
     }
 
     private func openHistoryRecord(_ rec: WatchRecord) {
-        let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName)
-        if src != nil || library.sources.contains(where: \.enabled) {
-            activePlayer = PlayerLaunch(
-                title: rec.title,
-                source: src,
-                initialLines: [],
-                initialLineIndex: 0,
-                initialEpisodeIndex: 0,
-                startSeconds: rec.seconds,
-                isOffline: false,
-                resumeEpisodeName: rec.episodeName,
-                resumeLineName: rec.lineName
-            )
-            return
-        }
-        fallbackQuery = rec.title.name
+        directPlay.resumeHistoryRecord(rec, library: library)
     }
 }
 

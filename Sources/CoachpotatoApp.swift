@@ -73,30 +73,172 @@ final class DirectPlayCoordinator: ObservableObject {
         }
     }
 
+    func resumeHistoryRecord(_ rec: WatchRecord, catalogItem: MediaTitle? = nil, library: LibraryStore) {
+        dismissKeyboard()
+        var target = rec.title
+        if let cat = catalogItem {
+            if target.cover.isEmpty { target.cover = cat.cover }
+            if target.summary.isEmpty { target.summary = cat.summary }
+            if target.countries.isEmpty { target.countries = cat.countries }
+            if target.actors.isEmpty { target.actors = cat.actors }
+            if target.note.isEmpty { target.note = cat.note }
+        }
+        let savedSrc = library.findSource(api: target.sourceApi, name: target.sourceName)
+        let enabled = library.sources.filter(\.enabled)
+        guard savedSrc != nil || !enabled.isEmpty else {
+            showToast("暂无已启用的播放源，请在「我的 → 源管理」启用")
+            return
+        }
+
+        runId &+= 1
+        let myRunId = runId
+        searchTask?.cancel()
+        self.foundCount = 0
+        self.stopGoal = 1
+        self.isLocked = false
+        let initMsg = savedSrc != nil ? "正在从 \(savedSrc!.name) 恢复播放…" : "原片源未启用，正在自动切换可用片源…"
+        withAnimation(.easeOut(duration: 0.18)) {
+            loadingItem = target
+            statusText = initMsg
+        }
+
+        let wantEpKey = TextFormat.titleKey(rec.episodeName)
+        let wantLineKey = TextFormat.titleKey(rec.lineName)
+
+        func matchPosition(in lines: [MediaLine]) -> (lineIndex: Int, episodeIndex: Int, startSeconds: Double) {
+            var targetLine = 0
+            var targetEp = 0
+            var targetSec = rec.seconds
+            if !wantLineKey.isEmpty,
+               let li = lines.firstIndex(where: { TextFormat.titleKey($0.name) == wantLineKey }) {
+                targetLine = li
+            }
+            if !wantEpKey.isEmpty {
+                if let ei = lines[targetLine].episodes.firstIndex(where: { TextFormat.titleKey($0.name) == wantEpKey }) {
+                    targetEp = ei
+                } else {
+                    outer: for (li, l) in lines.enumerated() {
+                        for (ei, ep) in l.episodes.enumerated() {
+                            if TextFormat.titleKey(ep.name) == wantEpKey {
+                                targetLine = li; targetEp = ei
+                                break outer
+                            }
+                        }
+                    }
+                }
+            } else {
+                targetSec = 0
+            }
+            return (targetLine, targetEp, targetSec)
+        }
+
+        searchTask = Task {
+            // Step 1: try saved history source and verify stream connectivity before entering player
+            if let src = savedSrc {
+                if let fetched = try? await CatalogService.shared.fetchLines(source: src, item: target),
+                   !fetched.isEmpty, !Task.isCancelled {
+                    let pos = matchPosition(in: fetched)
+                    let probeUrl = fetched[pos.lineIndex].episodes[pos.episodeIndex].url
+                    if (try? await CatalogService.shared.probeSpeed(mediaUrl: probeUrl)) != nil, !Task.isCancelled {
+                        await MainActor.run {
+                            guard self.runId == myRunId else { return }
+                            self.foundCount = 1
+                            self.isLocked = true
+                            self.statusText = "线路已就位 · 即将开映"
+                        }
+                        try? await Task.sleep(nanoseconds: 240_000_000)
+                        await MainActor.run {
+                            guard self.runId == myRunId else { return }
+                            withAnimation(.easeIn(duration: 0.15)) {
+                                self.loadingItem = nil
+                                self.statusText = ""
+                                self.isLocked = false
+                            }
+                            self.activePlayer = PlayerLaunch(
+                                title: target,
+                                source: src,
+                                initialLines: fetched,
+                                initialLineIndex: pos.lineIndex,
+                                initialEpisodeIndex: pos.episodeIndex,
+                                startSeconds: pos.startSeconds,
+                                isOffline: false,
+                                resumeEpisodeName: rec.episodeName,
+                                resumeLineName: rec.lineName,
+                                catalogItem: catalogItem
+                            )
+                        }
+                        return
+                    }
+                }
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    guard self.runId == myRunId else { return }
+                    self.statusText = "原片源（\(src.name)）连接异常，正在自动切换可用片源…"
+                }
+            }
+
+            // Step 2: seamless cross-source fallback outside player with projector overlay
+            if let fallback = await CatalogService.shared.findWorkingFallback(
+                titleName: target.name,
+                excludeApi: savedSrc?.api ?? "",
+                sources: library.sources
+            ), !Task.isCancelled {
+                var merged = fallback.title
+                if merged.cover.isEmpty { merged.cover = target.cover }
+                if merged.summary.isEmpty { merged.summary = target.summary }
+                if merged.countries.isEmpty { merged.countries = target.countries }
+                if merged.actors.isEmpty { merged.actors = target.actors }
+                if merged.note.isEmpty { merged.note = target.note }
+                let pos = matchPosition(in: fallback.lines)
+                await MainActor.run {
+                    guard self.runId == myRunId else { return }
+                    self.foundCount = 1
+                    self.isLocked = true
+                    self.statusText = "已切换至 \(fallback.source.name) · 即将开映"
+                }
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                await MainActor.run {
+                    guard self.runId == myRunId else { return }
+                    withAnimation(.easeIn(duration: 0.15)) {
+                        self.loadingItem = nil
+                        self.statusText = ""
+                        self.isLocked = false
+                    }
+                    self.activePlayer = PlayerLaunch(
+                        title: merged,
+                        source: fallback.source,
+                        initialLines: fallback.lines,
+                        initialLineIndex: pos.lineIndex,
+                        initialEpisodeIndex: pos.episodeIndex,
+                        startSeconds: pos.startSeconds,
+                        isOffline: false,
+                        resumeEpisodeName: rec.episodeName,
+                        resumeLineName: fallback.lines[pos.lineIndex].name,
+                        catalogItem: catalogItem
+                    )
+                }
+                return
+            }
+
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard self.runId == myRunId else { return }
+                withAnimation(.easeIn(duration: 0.15)) {
+                    self.loadingItem = nil
+                    self.statusText = ""
+                    self.isLocked = false
+                }
+                self.showToast("暂未找到「\(target.name)」的可用播放源")
+            }
+        }
+    }
+
     func startDirectPlay(for item: MediaTitle, library: LibraryStore) {
         dismissKeyboard()
-        // If watch history already has a valid source for this title, resume directly
+        // If watch history already has a record for this title, resume via unified projector overlay + fallback
         let wk = TextFormat.titleKey(item.name)
-        if let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }),
-           let src = library.findSource(api: rec.title.sourceApi, name: rec.title.sourceName) {
-            var target = rec.title
-            if target.cover.isEmpty { target.cover = item.cover }
-            if target.summary.isEmpty { target.summary = item.summary }
-            if target.countries.isEmpty { target.countries = item.countries }
-            if target.actors.isEmpty { target.actors = item.actors }
-            if target.note.isEmpty { target.note = item.note }
-            activePlayer = PlayerLaunch(
-                title: target,
-                source: src,
-                initialLines: [],
-                initialLineIndex: 0,
-                initialEpisodeIndex: 0,
-                startSeconds: rec.seconds,
-                isOffline: false,
-                resumeEpisodeName: rec.episodeName,
-                resumeLineName: rec.lineName,
-                catalogItem: item
-            )
+        if let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }) {
+            resumeHistoryRecord(rec, catalogItem: item, library: library)
             return
         }
 

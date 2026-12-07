@@ -113,6 +113,8 @@ struct PlayerScreen: View {
     @State private var seekToken = 0
     @State private var usedProxyFallback = false
     @State private var usedSourceFallback = false
+    @State private var statusObservation: NSKeyValueObservation?
+    @State private var playWatchdogToken = 0
     @State private var playbackRate: Float = 1.0
     @State private var isFullscreen = false
     @State private var showControls = true
@@ -935,57 +937,7 @@ struct PlayerScreen: View {
                 } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                     loadingText = "正在缓冲视频…"
                 } else if item.status == .failed {
-                    if !usedProxyFallback, let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1"), liveHandle == nil {
-                        usedProxyFallback = true
-                        playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: true)
-                    } else if !usedSourceFallback && !launch.isOffline {
-                        usedSourceFallback = true
-                        let resumeSec = max(currentSeconds, pendingResumeSeconds)
-                        let wantEpName = currentEpisode?.name ?? launch.resumeEpisodeName
-                        let exclude = effectiveTitle.sourceApi.isEmpty ? (launch.source?.api ?? "") : effectiveTitle.sourceApi
-                        let errMsg = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
-                        loadingText = "原片源视频流异常，正在自动切换可用片源…"
-                        errorText = ""
-                        Task {
-                            if let fallback = await CatalogService.shared.findWorkingFallback(
-                                titleName: effectiveTitle.name,
-                                excludeApi: exclude,
-                                sources: library.sources
-                            ) {
-                                await MainActor.run {
-                                    guard !isClosed else { return }
-                                    var merged = fallback.title
-                                    if merged.cover.isEmpty { merged.cover = effectiveTitle.cover }
-                                    resolvedTitle = merged
-                                    lines = fallback.lines
-                                    var targetLine = 0
-                                    var targetEp = 0
-                                    let wantEp = TextFormat.titleKey(wantEpName)
-                                    if !wantEp.isEmpty {
-                                        outer: for (li, l) in fallback.lines.enumerated() {
-                                            for (ei, ep) in l.episodes.enumerated() {
-                                                if TextFormat.titleKey(ep.name) == wantEp {
-                                                    targetLine = li; targetEp = ei
-                                                    break outer
-                                                }
-                                            }
-                                        }
-                                    }
-                                    lineIndex = targetLine; episodeIndex = targetEp
-                                    playCurrent(seekTo: resumeSec)
-                                }
-                            } else {
-                                await MainActor.run {
-                                    guard !isClosed else { return }
-                                    loadingText = ""
-                                    errorText = errMsg
-                                }
-                            }
-                        }
-                    } else {
-                        loadingText = ""
-                        errorText = item.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
-                    }
+                    handlePlaybackFailure(item: item, reasonPrefix: "原片源视频流异常")
                 }
             }
             let sec = time.seconds
@@ -1142,9 +1094,76 @@ struct PlayerScreen: View {
         }
     }
 
+    private func handlePlaybackFailure(item: AVPlayerItem?, reasonPrefix: String) {
+        guard !isClosed else { return }
+        if !usedProxyFallback, let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1"), liveHandle == nil {
+            usedProxyFallback = true
+            playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: true)
+            return
+        }
+        let errMsg = item?.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
+        guard !usedSourceFallback && !launch.isOffline else {
+            loadingText = ""
+            errorText = errMsg
+            return
+        }
+        usedSourceFallback = true
+        playWatchdogToken += 1
+        statusObservation?.invalidate()
+        statusObservation = nil
+        player.pause()
+        liveHandle?.close()
+        liveHandle = nil
+        let resumeSec = max(currentSeconds, pendingResumeSeconds)
+        let wantEpName = currentEpisode?.name ?? launch.resumeEpisodeName
+        let exclude = effectiveTitle.sourceApi.isEmpty ? (launch.source?.api ?? "") : effectiveTitle.sourceApi
+        loadingText = "\(reasonPrefix)，正在自动切换可用片源…"
+        errorText = ""
+        Task {
+            if let fallback = await CatalogService.shared.findWorkingFallback(
+                titleName: effectiveTitle.name,
+                excludeApi: exclude,
+                sources: library.sources
+            ) {
+                await MainActor.run {
+                    guard !isClosed else { return }
+                    var merged = fallback.title
+                    if merged.cover.isEmpty { merged.cover = effectiveTitle.cover }
+                    resolvedTitle = merged
+                    lines = fallback.lines
+                    var targetLine = 0
+                    var targetEp = 0
+                    let wantEp = TextFormat.titleKey(wantEpName)
+                    if !wantEp.isEmpty {
+                        outer: for (li, l) in fallback.lines.enumerated() {
+                            for (ei, ep) in l.episodes.enumerated() {
+                                if TextFormat.titleKey(ep.name) == wantEp {
+                                    targetLine = li; targetEp = ei
+                                    break outer
+                                }
+                            }
+                        }
+                    }
+                    lineIndex = targetLine; episodeIndex = targetEp
+                    playCurrent(seekTo: resumeSec)
+                }
+            } else {
+                await MainActor.run {
+                    guard !isClosed else { return }
+                    loadingText = ""
+                    errorText = errMsg
+                }
+            }
+        }
+    }
+
     private func playCurrent(seekTo startSec: Double, forceProxy: Bool = false) {
         guard !isClosed, let ep = currentEpisode else { return }
         if !forceProxy { usedProxyFallback = false }
+        statusObservation?.invalidate()
+        statusObservation = nil
+        playWatchdogToken += 1
+        let myWatchdog = playWatchdogToken
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
@@ -1197,9 +1216,26 @@ struct PlayerScreen: View {
                 loadingText = "播放结束"
             }
         }
+        statusObservation = item.observe(\.status, options: [.new]) { observedItem, _ in
+            if observedItem.status == .failed {
+                DispatchQueue.main.async {
+                    guard !isClosed, player.currentItem === observedItem else { return }
+                    handlePlaybackFailure(item: observedItem, reasonPrefix: "原片源视频流异常")
+                }
+            }
+        }
         player.replaceCurrentItem(with: item)
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
+        if !launch.isOffline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) {
+                guard !isClosed, playWatchdogToken == myWatchdog, player.currentItem === item else { return }
+                let stuck = (item.status == .failed) || (durationSeconds <= 0 && player.timeControlStatus != .playing)
+                if stuck {
+                    handlePlaybackFailure(item: item, reasonPrefix: "原片源缓冲超时")
+                }
+            }
+        }
     }
 
     private func togglePlay() {

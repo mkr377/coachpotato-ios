@@ -662,19 +662,26 @@ final class DownloadEngine: ObservableObject {
         let domRatio = Double(dominant.value) / Double(all.count)
         let intRatio = Double(exactIntCount) / Double(all.count)
 
+        let blockDurs = blocks.map { $0.reduce(0.0) { $0 + $1.duration } }
         var kept: [HlsSegment] = []
         kept.reserveCapacity(all.count)
         var removedDur = 0.0
         for (i, block) in blocks.enumerated() {
-            let bDur = block.reduce(0.0) { $0 + $1.duration }
+            let bDur = blockDurs[i]
             let isMiddle = i > 0 && i < blocks.count - 1
             var isAd = false
-            if bDur >= 4.0 && bDur <= 45.0 && block.count >= 1 && block.count <= 12 {
+            if bDur >= 3.0 && bDur <= 45.0 && block.count >= 1 && block.count <= 12 {
                 if block.allSatisfy({ hasAdPathHint($0.url) }) {
                     isAd = true
                 } else if domRatio >= 0.75 && block.allSatisfy({ parentDir(of: $0.url) != dominant.key }) {
                     isAd = true
-                } else if isMiddle && intRatio < 0.20 && block.count >= 4 {
+                } else if isMiddle && bDur >= 4.0 && blockDurs[i - 1] >= 60.0 && blockDurs[i + 1] >= 60.0 {
+                    // Same-directory mid-roll ad sandwiched between long main-feature blocks (e.g. ffzy 17-20s inserts).
+                    isAd = true
+                } else if i == 0 && blocks.count >= 2 && bDur <= 30.0 && block.count <= 8 && blockDurs[1] >= 300.0 {
+                    // Short pre-roll bumper before a long main-feature block.
+                    isAd = true
+                } else if isMiddle && bDur >= 4.0 && intRatio < 0.20 && block.count >= 4 {
                     let head = block.dropLast()
                     if let first = head.first, isExactIntSec(first.duration) {
                         let target = first.duration.rounded()

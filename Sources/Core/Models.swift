@@ -5,10 +5,24 @@ struct VideoSource: Identifiable, Codable, Hashable {
     var name: String
     var api: String
     var enabled: Bool
+    var tier: String = "normal"
     var isIkanbot: Bool { api == VideoSource.ikanbotApi }
+    var isPremium: Bool { tier == "premium" || isIkanbot }
 
     static let ikanbotApi = "https://www.ikanbot.com"
-    static let ikanbotPreset = VideoSource(name: "爱看·采集", api: ikanbotApi, enabled: true)
+    static let ikanbotPreset = VideoSource(name: "爱看·采集", api: ikanbotApi, enabled: true, tier: "premium")
+
+    enum CodingKeys: String, CodingKey { case name, api, enabled, tier }
+    init(name: String, api: String, enabled: Bool, tier: String = "normal") {
+        self.name = name; self.api = api; self.enabled = enabled; self.tier = tier
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        api = try c.decode(String.self, forKey: .api)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        tier = (try? c.decode(String.self, forKey: .tier)) ?? (api == VideoSource.ikanbotApi ? "premium" : "normal")
+    }
 }
 
 struct MediaEpisode: Identifiable, Codable, Hashable {
@@ -235,9 +249,29 @@ final class LibraryStore: ObservableObject {
     func load() {
         if let loaded: [VideoSource] = read("sources.json"), !loaded.isEmpty {
             sources = loaded
+            if !UserDefaults.standard.bool(forKey: "tier_upgrade_20261208") {
+                let bundled = Self.bundledSources()
+                let presetTierByApi = Dictionary(uniqueKeysWithValues: bundled.map { ($0.api.trimmingCharacters(in: CharacterSet(charactersIn: "/")), $0.tier) })
+                var existing = Set(sources.map { $0.api.trimmingCharacters(in: CharacterSet(charactersIn: "/")) })
+                var insertIdx = sources.firstIndex(where: { !$0.isIkanbot }) ?? sources.count
+                for b in bundled where b.isPremium && b.enabled && !b.isIkanbot {
+                    let k = b.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    if existing.insert(k).inserted {
+                        sources.insert(b, at: insertIdx)
+                        insertIdx += 1
+                    }
+                }
+                for i in sources.indices {
+                    let k = sources[i].api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    sources[i].tier = sources[i].isIkanbot ? "premium" : (presetTierByApi[k] ?? "normal")
+                }
+                saveSources()
+                UserDefaults.standard.set(true, forKey: "tier_upgrade_20261208")
+            }
         } else {
             sources = Self.bundledSources()
             saveSources()
+            UserDefaults.standard.set(true, forKey: "tier_upgrade_20261208")
         }
         favorites = read("favorites.json") ?? []
         history = read("history.json") ?? []
@@ -258,16 +292,24 @@ final class LibraryStore: ObservableObject {
 
     static func bundledSources() -> [VideoSource] {
         var list: [VideoSource] = [VideoSource.ikanbotPreset]
-        struct RawSource: Decodable { let name: String; let api: String }
+        struct RawSource: Decodable { let name: String; let api: String; let tier: String?; let preinstall: Bool? }
         if let url = Bundle.main.url(forResource: "sources", withExtension: "json"),
            let data = try? Data(contentsOf: url),
            let raw = try? JSONDecoder().decode([RawSource].self, from: data) {
             var seen = Set<String>([VideoSource.ikanbotApi])
             for r in raw where !r.api.isEmpty && seen.insert(r.api).inserted {
-                list.append(VideoSource(name: r.name, api: r.api, enabled: true))
+                let t = (r.tier == "premium") ? "premium" : "normal"
+                list.append(VideoSource(name: r.name, api: r.api, enabled: true, tier: t))
             }
         }
         return list
+    }
+
+    func toggleSourceTier(_ source: VideoSource) {
+        if let idx = sources.firstIndex(where: { $0.api == source.api }) {
+            sources[idx].tier = sources[idx].isPremium ? "normal" : "premium"
+            saveSources()
+        }
     }
 
     func toggleSource(_ source: VideoSource) {

@@ -1336,7 +1336,8 @@ struct AggregateSearchScreen: View {
         if !selectedSingleApi.isEmpty, let one = library.sources.first(where: { $0.api == selectedSingleApi }) {
             activeSources = [one]
         } else {
-            activeSources = library.sources.filter(\.enabled)
+            let enabled = library.sources.filter(\.enabled)
+            activeSources = enabled.filter(\.isPremium) + enabled.filter { !$0.isPremium }
         }
         buckets = activeSources.map { SourceSearchBucket(source: $0, status: "等待中") }
         paused = false
@@ -1380,25 +1381,33 @@ struct AggregateSearchScreen: View {
         let keyword = query
         searchTask = Task {
             let maxConcurrent = 4
-            var nextIdx = 0
-            await withTaskGroup(of: Void.self) { group in
-                let initial = min(maxConcurrent, pendingSources.count)
-                while nextIdx < initial {
-                    let src = pendingSources[nextIdx]
-                    nextIdx += 1
-                    group.addTask {
-                        await runOneSource(src, keyword: keyword, stopGoal: stopGoal, runId: currentRunId)
-                    }
-                }
-                while await group.next() != nil {
-                    if Task.isCancelled { break }
-                    let stillActive = await MainActor.run { searchRunId == currentRunId && searching }
-                    if !stillActive { break }
-                    if nextIdx < pendingSources.count {
-                        let src = pendingSources[nextIdx]
+            let premiumBatch = pendingSources.filter(\.isPremium)
+            let normalBatch = pendingSources.filter { !$0.isPremium }
+            let batches = [premiumBatch, normalBatch].filter { !$0.isEmpty }
+            for batch in batches {
+                if Task.isCancelled { break }
+                let stillActiveBefore = await MainActor.run { searchRunId == currentRunId && searching }
+                if !stillActiveBefore { break }
+                var nextIdx = 0
+                await withTaskGroup(of: Void.self) { group in
+                    let initial = min(maxConcurrent, batch.count)
+                    while nextIdx < initial {
+                        let src = batch[nextIdx]
                         nextIdx += 1
                         group.addTask {
                             await runOneSource(src, keyword: keyword, stopGoal: stopGoal, runId: currentRunId)
+                        }
+                    }
+                    while await group.next() != nil {
+                        if Task.isCancelled { break }
+                        let stillActive = await MainActor.run { searchRunId == currentRunId && searching }
+                        if !stillActive { break }
+                        if nextIdx < batch.count {
+                            let src = batch[nextIdx]
+                            nextIdx += 1
+                            group.addTask {
+                                await runOneSource(src, keyword: keyword, stopGoal: stopGoal, runId: currentRunId)
+                            }
                         }
                     }
                 }
@@ -2066,6 +2075,7 @@ struct SourcesManageView: View {
 
     private var orderedSources: [VideoSource] {
         library.sources.sorted { a, b in
+            if a.isPremium != b.isPremium { return a.isPremium }
             if a.enabled != b.enabled { return a.enabled }
             return false
         }
@@ -2127,40 +2137,62 @@ struct SourcesManageView: View {
                             .padding(.trailing, 4)
                             .padding(.vertical, 4)
 
-                            // 3. 片源列表
-                            LazyVStack(spacing: 0) {
-                                ForEach(orderedSources) { src in
-                                    HStack(spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(src.name)
-                                                .font(.system(size: 16))
-                                                .foregroundStyle(inkColor)
-                                                .lineLimit(1)
-                                            Text(URL(string: src.api)?.host ?? src.api)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(secondaryColor)
-                                                .lineLimit(1)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.vertical, 12)
-                                        .padding(.leading, 8)
+                            // 3. 片源列表（按优质/普通分组）
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach([true, false], id: \.self) { isPrem in
+                                    let group = orderedSources.filter { $0.isPremium == isPrem }
+                                    if !group.isEmpty {
+                                        Text("\(isPrem ? "优质片源（优先搜索）" : "普通片源（兜底搜索）") · \(group.count)")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(secondaryColor)
+                                            .padding(.leading, 8)
+                                            .padding(.top, isPrem ? 10 : 16)
+                                            .padding(.bottom, 4)
+                                        ForEach(group) { src in
+                                            HStack(spacing: 6) {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(src.name)
+                                                        .font(.system(size: 16))
+                                                        .foregroundStyle(inkColor)
+                                                        .lineLimit(1)
+                                                    Text("\(src.isPremium ? "优质 · " : "普通 · ")\(URL(string: src.api)?.host ?? src.api)")
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(src.isPremium ? brandBlue : secondaryColor)
+                                                        .lineLimit(1)
+                                                }
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(.vertical, 12)
+                                                .padding(.leading, 8)
 
-                                        AndroidMaterialSwitch(isOn: Binding(
-                                            get: { src.enabled },
-                                            set: { _ in library.toggleSource(src) }
-                                        ))
-                                        .frame(width: 52, height: 48)
+                                                Button {
+                                                    library.toggleSourceTier(src)
+                                                } label: {
+                                                    Text(src.isPremium ? "优质" : "普通")
+                                                        .font(.system(size: 12, weight: .medium))
+                                                        .foregroundStyle(src.isPremium ? brandBlue : secondaryColor)
+                                                        .frame(width: 44, height: 48)
+                                                        .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
 
-                                        Button {
-                                            removeTarget = src
-                                        } label: {
-                                            Text("移除")
-                                                .font(.system(size: 14))
-                                                .foregroundStyle(brandBlue)
-                                                .frame(width: 56, height: 48)
-                                                .contentShape(Rectangle())
+                                                AndroidMaterialSwitch(isOn: Binding(
+                                                    get: { src.enabled },
+                                                    set: { _ in library.toggleSource(src) }
+                                                ))
+                                                .frame(width: 52, height: 48)
+
+                                                Button {
+                                                    removeTarget = src
+                                                } label: {
+                                                    Text("移除")
+                                                        .font(.system(size: 14))
+                                                        .foregroundStyle(brandBlue)
+                                                        .frame(width: 52, height: 48)
+                                                        .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
+                                            }
                                         }
-                                        .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
                                     }
                                 }
                             }

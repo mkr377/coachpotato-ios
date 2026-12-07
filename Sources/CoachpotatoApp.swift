@@ -96,10 +96,11 @@ final class DirectPlayCoordinator: ObservableObject {
         self.foundCount = 0
         self.stopGoal = 1
         self.isLocked = false
-        let initMsg = savedSrc != nil ? "正在从 \(savedSrc!.name) 恢复播放…" : "原片源未启用，正在自动切换可用片源…"
-        withAnimation(.easeOut(duration: 0.18)) {
-            loadingItem = target
-            statusText = initMsg
+        if savedSrc == nil {
+            withAnimation(.easeOut(duration: 0.18)) {
+                loadingItem = target
+                statusText = "原片源未启用，正在自动切换可用片源…"
+            }
         }
 
         let wantEpKey = TextFormat.titleKey(rec.episodeName)
@@ -133,7 +134,7 @@ final class DirectPlayCoordinator: ObservableObject {
         }
 
         searchTask = Task {
-            // Step 1: try saved history source and verify stream connectivity before entering player
+            // Step 1: try saved history source silently (no projector overlay when healthy)
             if let src = savedSrc {
                 if let fetched = try? await CatalogService.shared.fetchLines(source: src, item: target),
                    !fetched.isEmpty, !Task.isCancelled {
@@ -142,18 +143,6 @@ final class DirectPlayCoordinator: ObservableObject {
                     if (try? await CatalogService.shared.probeSpeed(mediaUrl: probeUrl)) != nil, !Task.isCancelled {
                         await MainActor.run {
                             guard self.runId == myRunId else { return }
-                            self.foundCount = 1
-                            self.isLocked = true
-                            self.statusText = "线路已就位 · 即将开映"
-                        }
-                        try? await Task.sleep(nanoseconds: 240_000_000)
-                        await MainActor.run {
-                            guard self.runId == myRunId else { return }
-                            withAnimation(.easeIn(duration: 0.15)) {
-                                self.loadingItem = nil
-                                self.statusText = ""
-                                self.isLocked = false
-                            }
                             self.activePlayer = PlayerLaunch(
                                 title: target,
                                 source: src,
@@ -173,7 +162,10 @@ final class DirectPlayCoordinator: ObservableObject {
                 if Task.isCancelled { return }
                 await MainActor.run {
                     guard self.runId == myRunId else { return }
-                    self.statusText = "原片源（\(src.name)）连接异常，正在自动切换可用片源…"
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        self.loadingItem = target
+                        self.statusText = "原片源（\(src.name)）连接异常，正在自动切换可用片源…"
+                    }
                 }
             }
 

@@ -39,6 +39,7 @@ final class DirectPlayCoordinator: ObservableObject {
     @Published var errorToast: String?
     @Published var activePlayer: PlayerLaunch?
     @Published var pendingChangeSourceQuery: String?
+    var deferredChangeSourceQuery: String?
 
     private var searchTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
@@ -84,7 +85,8 @@ final class DirectPlayCoordinator: ObservableObject {
             if target.note.isEmpty { target.note = cat.note }
         }
         let savedSrc = library.findSource(api: target.sourceApi, name: target.sourceName)
-        let enabled = library.sources.filter(\.enabled)
+        let rawEnabled = library.sources.filter(\.enabled)
+        let enabled = rawEnabled.filter(\.isPremium) + rawEnabled.filter { !$0.isPremium }
         guard savedSrc != nil || !enabled.isEmpty else {
             showToast("暂无已启用的播放源，请在「我的 → 源管理」启用")
             return
@@ -113,7 +115,8 @@ final class DirectPlayCoordinator: ObservableObject {
             return
         }
 
-        let enabled = library.sources.filter(\.enabled)
+        let rawEnabled = library.sources.filter(\.enabled)
+        let enabled = rawEnabled.filter(\.isPremium) + rawEnabled.filter { !$0.isPremium }
         guard !enabled.isEmpty else {
             showToast("暂无已启用的播放源，请在「我的 → 源管理」启用")
             return
@@ -296,7 +299,7 @@ struct RootTabView: View {
                         .opacity(selectedTab == 1 ? 1 : 0)
                         .allowsHitTesting(selectedTab == 1)
 
-                    ProfileTabView(resetToken: profileResetToken)
+                    ProfileTabView(resetToken: profileResetToken, isActiveTab: selectedTab == 2)
                         .opacity(selectedTab == 2 ? 1 : 0)
                         .allowsHitTesting(selectedTab == 2)
                 }
@@ -415,15 +418,18 @@ struct RootTabView: View {
                 .zIndex(95)
             }
         }
-        .fullScreenCover(item: $directPlay.activePlayer) { launch in
+        .fullScreenCover(item: $directPlay.activePlayer, onDismiss: {
+            if let q = directPlay.deferredChangeSourceQuery, !q.isEmpty {
+                directPlay.deferredChangeSourceQuery = nil
+                directPlay.pendingChangeSourceQuery = q
+            }
+        }) { launch in
             PlayerScreen(
                 launch: launch,
                 onClose: { directPlay.activePlayer = nil },
                 onChangeSource: { workName in
+                    directPlay.deferredChangeSourceQuery = workName
                     directPlay.activePlayer = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        directPlay.pendingChangeSourceQuery = workName
-                    }
                 }
             )
             .environmentObject(library)

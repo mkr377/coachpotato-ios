@@ -764,6 +764,7 @@ struct CatalogDetailScreen: View {
     @State private var loadingMeta = false
     @State private var activePlayer: PlayerLaunch?
     @State private var fallbackAggregateQuery: String?
+    @State private var deferredChangeSourceQuery: String?
 
     private var displayIntro: String { !intro.isEmpty ? intro : item.summary }
     private var displayCountries: String { !countries.isEmpty ? countries : item.countries }
@@ -871,13 +872,18 @@ struct CatalogDetailScreen: View {
         }
         .background(Color.white)
         .navigationBarHidden(true)
-        .fullScreenCover(item: $activePlayer) { launch in
+        .fullScreenCover(item: $activePlayer, onDismiss: {
+            if let q = deferredChangeSourceQuery, !q.isEmpty {
+                deferredChangeSourceQuery = nil
+                fallbackAggregateQuery = q
+            }
+        }) { launch in
             PlayerScreen(
                 launch: launch,
                 onClose: { activePlayer = nil },
                 onChangeSource: { workName in
+                    deferredChangeSourceQuery = workName
                     activePlayer = nil
-                    fallbackAggregateQuery = workName
                 }
             )
         }
@@ -1074,6 +1080,7 @@ struct AggregateSearchScreen: View {
     @State private var selectedSingleApi: String = "" // "" = all enabled sources
     @State private var searchTask: Task<Void, Never>?
     @State private var activePlayer: PlayerLaunch?
+    @State private var deferredChangeSourceQuery: String?
     @State private var showEditAlert = false
     @State private var editDraft = ""
     @State private var errorAlertTitle = ""
@@ -1303,8 +1310,23 @@ struct AggregateSearchScreen: View {
         }
         .background(Color.white)
         .navigationBarHidden(true)
-        .fullScreenCover(item: $activePlayer) { launch in
-            PlayerScreen(launch: launch, onClose: { activePlayer = nil })
+        .fullScreenCover(item: $activePlayer, onDismiss: {
+            if let q = deferredChangeSourceQuery, !q.isEmpty {
+                deferredChangeSourceQuery = nil
+                if q != query {
+                    query = q
+                    startSearch(q)
+                }
+            }
+        }) { launch in
+            PlayerScreen(
+                launch: launch,
+                onClose: { activePlayer = nil },
+                onChangeSource: { workName in
+                    deferredChangeSourceQuery = workName
+                    activePlayer = nil
+                }
+            )
         }
         .alert("修改搜索词", isPresented: $showEditAlert) {
             TextField("搜索片名", text: $editDraft)
@@ -1495,6 +1517,7 @@ struct FavoritesTabView: View {
     @State private var path = NavigationPath()
     @State private var syncing = false
     @State private var activePlayer: PlayerLaunch?
+    @State private var deferredChangeSourceQuery: String?
     @State private var showDavSheet = false
 
     private var visibleDavStatus: String {
@@ -1586,10 +1609,15 @@ struct FavoritesTabView: View {
             .floatingDialog(isPresented: $showDavSheet) {
                 WebDavSettingsSheet { showDavSheet = false }
             }
-            .fullScreenCover(item: $activePlayer) { launch in
+            .fullScreenCover(item: $activePlayer, onDismiss: {
+                if let q = deferredChangeSourceQuery, !q.isEmpty {
+                    deferredChangeSourceQuery = nil
+                    path.append(AppRoute.aggregateSearch(q))
+                }
+            }) { launch in
                 PlayerScreen(launch: launch, onClose: { activePlayer = nil }) { workName in
+                    deferredChangeSourceQuery = workName
                     activePlayer = nil
-                    path.append(AppRoute.aggregateSearch(workName))
                 }
             }
             .appDestinations()
@@ -1639,7 +1667,9 @@ struct FavoritesTabView: View {
 
 struct ProfileTabView: View {
     let resetToken: UUID
+    let isActiveTab: Bool
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
     @State private var path = NavigationPath()
     @State private var showDavSheet = false
     @State private var syncing = false
@@ -1736,6 +1766,11 @@ struct ProfileTabView: View {
         .onChange(of: resetToken) { _ in
             if !path.isEmpty { path = NavigationPath() }
         }
+        .onChange(of: directPlay.pendingChangeSourceQuery) { q in
+            guard isActiveTab, let q, !q.isEmpty else { return }
+            directPlay.pendingChangeSourceQuery = nil
+            path.append(AppRoute.aggregateSearch(q))
+        }
     }
 
     private func profileRowLabel<Icon: View>(title: String, @ViewBuilder icon: () -> Icon) -> some View {
@@ -1780,8 +1815,10 @@ private struct ProfileDownloadsRowLabel: View {
 
 struct DownloadsManageView: View {
     var onClose: (() -> Void)? = nil
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
     @ObservedObject private var downloader = DownloadEngine.shared
     @State private var activePlayer: PlayerLaunch?
+    @State private var deferredChangeSourceQuery: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1904,8 +1941,20 @@ struct DownloadsManageView: View {
         }
         .background(Color.white)
         .navigationBarHidden(true)
-        .fullScreenCover(item: $activePlayer) { launch in
-            PlayerScreen(launch: launch, onClose: { activePlayer = nil })
+        .fullScreenCover(item: $activePlayer, onDismiss: {
+            if let q = deferredChangeSourceQuery, !q.isEmpty {
+                deferredChangeSourceQuery = nil
+                directPlay.pendingChangeSourceQuery = q
+            }
+        }) { launch in
+            PlayerScreen(
+                launch: launch,
+                onClose: { activePlayer = nil },
+                onChangeSource: { workName in
+                    deferredChangeSourceQuery = workName
+                    activePlayer = nil
+                }
+            )
         }
     }
 
@@ -1957,6 +2006,7 @@ struct HistoryListView: View {
     @EnvironmentObject var directPlay: DirectPlayCoordinator
     @State private var activePlayer: PlayerLaunch?
     @State private var fallbackQuery: String?
+    @State private var deferredChangeSourceQuery: String?
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
     @State private var showClearAlert = false
@@ -2030,10 +2080,15 @@ struct HistoryListView: View {
         }
         .background(Color.white)
         .navigationBarHidden(true)
-        .fullScreenCover(item: $activePlayer) { launch in
+        .fullScreenCover(item: $activePlayer, onDismiss: {
+            if let q = deferredChangeSourceQuery, !q.isEmpty {
+                deferredChangeSourceQuery = nil
+                fallbackQuery = q
+            }
+        }) { launch in
             PlayerScreen(launch: launch, onClose: { activePlayer = nil }) { workName in
+                deferredChangeSourceQuery = workName
                 activePlayer = nil
-                fallbackQuery = workName
             }
         }
         .navigationDestination(isPresented: Binding(

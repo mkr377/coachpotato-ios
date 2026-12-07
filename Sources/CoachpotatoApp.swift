@@ -89,140 +89,19 @@ final class DirectPlayCoordinator: ObservableObject {
             showToast("暂无已启用的播放源，请在「我的 → 源管理」启用")
             return
         }
-
-        runId &+= 1
-        let myRunId = runId
-        searchTask?.cancel()
-        self.foundCount = 0
-        self.stopGoal = 1
-        self.isLocked = false
-        if savedSrc == nil {
-            withAnimation(.easeOut(duration: 0.18)) {
-                loadingItem = target
-                statusText = "原片源未启用，正在自动切换可用片源…"
-            }
-        }
-
-        let wantEpKey = TextFormat.titleKey(rec.episodeName)
-        let wantLineKey = TextFormat.titleKey(rec.lineName)
-
-        func matchPosition(in lines: [MediaLine]) -> (lineIndex: Int, episodeIndex: Int, startSeconds: Double) {
-            var targetLine = 0
-            var targetEp = 0
-            var targetSec = rec.seconds
-            if !wantLineKey.isEmpty,
-               let li = lines.firstIndex(where: { TextFormat.titleKey($0.name) == wantLineKey }) {
-                targetLine = li
-            }
-            if !wantEpKey.isEmpty {
-                if let ei = lines[targetLine].episodes.firstIndex(where: { TextFormat.titleKey($0.name) == wantEpKey }) {
-                    targetEp = ei
-                } else {
-                    outer: for (li, l) in lines.enumerated() {
-                        for (ei, ep) in l.episodes.enumerated() {
-                            if TextFormat.titleKey(ep.name) == wantEpKey {
-                                targetLine = li; targetEp = ei
-                                break outer
-                            }
-                        }
-                    }
-                }
-            } else {
-                targetSec = 0
-            }
-            return (targetLine, targetEp, targetSec)
-        }
-
-        searchTask = Task {
-            // Step 1: try saved history source silently (no projector overlay when healthy)
-            if let src = savedSrc {
-                if let fetched = try? await CatalogService.shared.fetchLines(source: src, item: target),
-                   !fetched.isEmpty, !Task.isCancelled {
-                    let pos = matchPosition(in: fetched)
-                    let probeUrl = fetched[pos.lineIndex].episodes[pos.episodeIndex].url
-                    if (try? await CatalogService.shared.probeSpeed(mediaUrl: probeUrl)) != nil, !Task.isCancelled {
-                        await MainActor.run {
-                            guard self.runId == myRunId else { return }
-                            self.activePlayer = PlayerLaunch(
-                                title: target,
-                                source: src,
-                                initialLines: fetched,
-                                initialLineIndex: pos.lineIndex,
-                                initialEpisodeIndex: pos.episodeIndex,
-                                startSeconds: pos.startSeconds,
-                                isOffline: false,
-                                resumeEpisodeName: rec.episodeName,
-                                resumeLineName: rec.lineName,
-                                catalogItem: catalogItem
-                            )
-                        }
-                        return
-                    }
-                }
-                if Task.isCancelled { return }
-                await MainActor.run {
-                    guard self.runId == myRunId else { return }
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        self.loadingItem = target
-                        self.statusText = "原片源（\(src.name)）连接异常，正在自动切换可用片源…"
-                    }
-                }
-            }
-
-            // Step 2: seamless cross-source fallback outside player with projector overlay
-            if let fallback = await CatalogService.shared.findWorkingFallback(
-                titleName: target.name,
-                excludeApi: savedSrc?.api ?? "",
-                sources: library.sources
-            ), !Task.isCancelled {
-                var merged = fallback.title
-                if merged.cover.isEmpty { merged.cover = target.cover }
-                if merged.summary.isEmpty { merged.summary = target.summary }
-                if merged.countries.isEmpty { merged.countries = target.countries }
-                if merged.actors.isEmpty { merged.actors = target.actors }
-                if merged.note.isEmpty { merged.note = target.note }
-                let pos = matchPosition(in: fallback.lines)
-                await MainActor.run {
-                    guard self.runId == myRunId else { return }
-                    self.foundCount = 1
-                    self.isLocked = true
-                    self.statusText = "已切换至 \(fallback.source.name) · 即将开映"
-                }
-                try? await Task.sleep(nanoseconds: 260_000_000)
-                await MainActor.run {
-                    guard self.runId == myRunId else { return }
-                    withAnimation(.easeIn(duration: 0.15)) {
-                        self.loadingItem = nil
-                        self.statusText = ""
-                        self.isLocked = false
-                    }
-                    self.activePlayer = PlayerLaunch(
-                        title: merged,
-                        source: fallback.source,
-                        initialLines: fallback.lines,
-                        initialLineIndex: pos.lineIndex,
-                        initialEpisodeIndex: pos.episodeIndex,
-                        startSeconds: pos.startSeconds,
-                        isOffline: false,
-                        resumeEpisodeName: rec.episodeName,
-                        resumeLineName: fallback.lines[pos.lineIndex].name,
-                        catalogItem: catalogItem
-                    )
-                }
-                return
-            }
-
-            if Task.isCancelled { return }
-            await MainActor.run {
-                guard self.runId == myRunId else { return }
-                withAnimation(.easeIn(duration: 0.15)) {
-                    self.loadingItem = nil
-                    self.statusText = ""
-                    self.isLocked = false
-                }
-                self.showToast("暂未找到「\(target.name)」的可用播放源")
-            }
-        }
+        cancel()
+        activePlayer = PlayerLaunch(
+            title: target,
+            source: savedSrc,
+            initialLines: [],
+            initialLineIndex: 0,
+            initialEpisodeIndex: 0,
+            startSeconds: rec.seconds,
+            isOffline: false,
+            resumeEpisodeName: rec.episodeName,
+            resumeLineName: rec.lineName,
+            catalogItem: catalogItem
+        )
     }
 
     func startDirectPlay(for item: MediaTitle, library: LibraryStore) {

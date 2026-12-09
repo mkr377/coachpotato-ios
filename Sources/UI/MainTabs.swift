@@ -384,6 +384,7 @@ struct HomeTabView: View {
     @FocusState private var searchFocused: Bool
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
+    @State private var scrollTopTick = 0
 
     private var filterKey: String { "\(channel.kind)|\(area)|\(year)" }
     private var searchHint: String {
@@ -598,30 +599,46 @@ struct HomeTabView: View {
                             Spacer()
                         } else {
                             ZStack(alignment: .bottom) {
-                                ScrollView {
-                                    LazyVGrid(columns: cols, spacing: 12) {
-                                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                                            Button {
-                                                searchFocused = false
-                                                dismissKeyboard()
-                                                directPlay.startDirectPlay(for: item, library: library)
-                                            } label: {
-                                                PosterCardView(title: item)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .onAppear {
-                                                if idx >= items.count - 6 && hasMore && !loadingMore {
-                                                    Task { await loadMoreHot() }
+                                ScrollViewReader { scrollProxy in
+                                    ScrollView {
+                                        Color.clear
+                                            .frame(height: 0)
+                                            .id("home-grid-top")
+                                        LazyVGrid(columns: cols, spacing: 12) {
+                                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                                Button {
+                                                    searchFocused = false
+                                                    dismissKeyboard()
+                                                    directPlay.startDirectPlay(for: item, library: library)
+                                                } label: {
+                                                    PosterCardView(title: item)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .onAppear {
+                                                    if idx >= items.count - 6 && hasMore && !loadingMore {
+                                                        Task { await loadMoreHot() }
+                                                    }
                                                 }
                                             }
                                         }
+                                        .padding(.horizontal, 16)
+                                        .padding(.top, 4)
+                                        .padding(.bottom, showFooter ? 36 : 8)
                                     }
-                                    .padding(.horizontal, 16)
-                                    .padding(.top, 4)
-                                    .padding(.bottom, showFooter ? 36 : 8)
+                                    .scrollDismissesKeyboard(.immediately)
+                                    .refreshable { await reloadHot() }
+                                    .onChange(of: filterKey) { _ in
+                                        scrollProxy.scrollTo("home-grid-top", anchor: .top)
+                                    }
+                                    .onChange(of: scrollTopTick) { _ in
+                                        scrollProxy.scrollTo("home-grid-top", anchor: .top)
+                                    }
+                                    .onChange(of: resetToken) { _ in
+                                        withAnimation(.easeOut(duration: 0.2)) {
+                                            scrollProxy.scrollTo("home-grid-top", anchor: .top)
+                                        }
+                                    }
                                 }
-                                .scrollDismissesKeyboard(.immediately)
-                                .refreshable { await reloadHot() }
 
                                 if showFooter {
                                     Text(loadingMore ? "正在加载更多…" : (!errorMsg.isEmpty ? "加载失败 · 重试" : "已到底 · \(items.count) 部"))
@@ -724,6 +741,7 @@ struct HomeTabView: View {
                 nextStart = page.nextStart
                 hasMore = page.hasMore
                 loading = false
+                scrollTopTick += 1
             }
         } catch {
             await MainActor.run { errorMsg = error.localizedDescription; loading = false }
@@ -1088,6 +1106,7 @@ struct AggregateSearchScreen: View {
     @State private var showErrorAlert = false
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
+    @State private var scrollTopTick = 0
 
     private var passedCount: Int { buckets.filter(\.verified).count }
     private var hasPending: Bool { buckets.contains { $0.status == "待继续" || $0.status == "等待中" } }
@@ -2009,6 +2028,7 @@ struct HistoryListView: View {
     @State private var deferredChangeSourceQuery: String?
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
+    @State private var scrollTopTick = 0
     @State private var showClearAlert = false
 
     var body: some View {
@@ -2116,6 +2136,7 @@ struct SourcesManageView: View {
     @EnvironmentObject var library: LibraryStore
     @State private var anchorFrames = AnchorFrameStore()
     @State private var activeDropdown: AnchorDropdownState?
+    @State private var scrollTopTick = 0
     @State private var removeTarget: VideoSource?
     @State private var showFileImporter = false
     @State private var showManualImport = false

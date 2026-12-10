@@ -2768,16 +2768,11 @@ struct PosterPreviewOverlayView: View {
                         .padding(.top, 14)
                         .padding(.bottom, 12)
 
-                    // Shrink tightly to short synopsis with zero blank space; scroll only when exceeding 168pt
-                    let displayIntro = metaIntro.isEmpty ? (loadedDouban ? "暂无简介" : "正在读取简介…") : metaIntro
-                    ViewThatFits(in: .vertical) {
-                        Text(displayIntro)
-                            .font(.system(size: 14))
-                            .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
+                    // Compute exact text height synchronously at frame 0: pure Text when <= 168pt (zero blank space), ScrollView only when taller
+                    let rawIntro = metaIntro.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let displayIntro = rawIntro.isEmpty ? (loadedDouban ? "暂无简介" : "正在读取简介…") : rawIntro
+                    let exactIntroH = Self.measureIntroHeight(displayIntro, width: max(120, cardWidth - 36))
+                    if exactIntroH > 168 {
                         ScrollView(.vertical, showsIndicators: false) {
                             Text(displayIntro)
                                 .font(.system(size: 14))
@@ -2787,8 +2782,14 @@ struct PosterPreviewOverlayView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(height: 168)
+                    } else {
+                        Text(displayIntro)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
+                            .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: 168)
 
                     // Bottom dual thumb buttons
                     HStack(spacing: 10) {
@@ -2864,6 +2865,18 @@ struct PosterPreviewOverlayView: View {
                 loadedDouban = true
             }
         }
+    }
+
+    private static func measureIntroHeight(_ text: String, width: CGFloat) -> CGFloat {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 4
+        let rect = (text as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: UIFont.systemFont(ofSize: 14), .paragraphStyle: style],
+            context: nil
+        )
+        return ceil(rect.height)
     }
 
     private func dismissAnimated() {

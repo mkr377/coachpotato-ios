@@ -112,6 +112,7 @@ struct PlayerScreen: View {
     @State private var isSeeking = false
     @State private var seekToken = 0
     @State private var usedProxyFallback = false
+    @State private var usedDirectFallback = false
     @State private var usedSourceFallback = false
     @State private var statusObservation: NSKeyValueObservation?
     @State private var playWatchdogToken = 0
@@ -1096,10 +1097,19 @@ struct PlayerScreen: View {
 
     private func handlePlaybackFailure(item: AVPlayerItem?, reasonPrefix: String) {
         guard !isClosed else { return }
-        if !usedProxyFallback, let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1"), liveHandle == nil {
-            usedProxyFallback = true
-            playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: true)
-            return
+        if let ep = currentEpisode, !ep.url.hasPrefix("/"), !ep.url.contains("127.0.0.1") {
+            if liveHandle != nil, !usedDirectFallback {
+                // Local HLS proxy failed (e.g. special manifest/discontinuity/fMP4): retry direct native AVPlayer before abandoning this fast source
+                usedDirectFallback = true
+                playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: false, bypassProxy: true)
+                return
+            }
+            if liveHandle == nil, !usedProxyFallback {
+                // Direct native AVPlayer failed (e.g. self-signed TLS cert): retry via permissive local proxy
+                usedProxyFallback = true
+                playCurrent(seekTo: max(currentSeconds, pendingResumeSeconds), forceProxy: true, bypassProxy: false)
+                return
+            }
         }
         let errMsg = item?.error?.localizedDescription ?? "视频加载失败，请切换线路或片源"
         guard !usedSourceFallback && !launch.isOffline else {
@@ -1157,9 +1167,12 @@ struct PlayerScreen: View {
         }
     }
 
-    private func playCurrent(seekTo startSec: Double, forceProxy: Bool = false) {
+    private func playCurrent(seekTo startSec: Double, forceProxy: Bool = false, bypassProxy: Bool = false) {
         guard !isClosed, let ep = currentEpisode else { return }
-        if !forceProxy { usedProxyFallback = false }
+        if !forceProxy && !bypassProxy {
+            usedProxyFallback = false
+            usedDirectFallback = false
+        }
         statusObservation?.invalidate()
         statusObservation = nil
         playWatchdogToken += 1
@@ -1189,7 +1202,7 @@ struct PlayerScreen: View {
                   (localDl.status == "done" || localDl.status == "downloading"),
                   let localStream = downloader.streamURL(for: localDl.id) {
             playURL = localStream
-        } else if (forceProxy || ep.url.lowercased().contains(".m3u8")),
+        } else if !bypassProxy, (forceProxy || ep.url.lowercased().contains(".m3u8")),
                   let handle = downloader.openLiveStream(mediaUrl: ep.url, startSeconds: startSec) {
             liveHandle = handle
             playURL = handle.url

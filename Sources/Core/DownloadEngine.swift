@@ -1347,8 +1347,9 @@ final class DownloadEngine: ObservableObject {
             out += "#EXT-X-TARGETDURATION:\(max(1, Int(ceil(maxDur))))\n"
             out += "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
             if plan.initURL != nil { out += "#EXT-X-MAP:URI=\"/live/\(sid)/init.mp4\"\n" }
+            let segExt = plan.initURL != nil ? "m4s" : "ts"
             for (i, s) in plan.segments.enumerated() {
-                out += String(format: "#EXTINF:%.3f,\n/live/%@/seg/%d.ts\n", s.duration > 0 ? s.duration : 4.0, sid, i)
+                out += String(format: "#EXTINF:%.3f,\n/live/%@/seg/%d.%@\n", s.duration > 0 ? s.duration : 4.0, sid, i, segExt)
             }
             out += "#EXT-X-ENDLIST\n"
             return out
@@ -1559,10 +1560,15 @@ final class DownloadEngine: ObservableObject {
                     sendHTTP(conn, code: 200, type: "application/vnd.apple.mpegurl", body: method == "HEAD" ? Data() : body, lenOverride: body.count)
                 } else if segs[2] == "init.mp4", let d = try await ls.getInit() {
                     sendHTTP(conn, code: 200, type: "video/mp4", body: method == "HEAD" ? Data() : d, lenOverride: d.count)
-                } else if segs.count == 4, segs[2] == "seg", segs[3].hasSuffix(".ts"),
-                          let idx = Int(segs[3].dropLast(3)) {
-                    let d = try await ls.getSegment(idx)
-                    sendHTTP(conn, code: 200, type: "video/mp2t", body: method == "HEAD" ? Data() : d, lenOverride: d.count)
+                } else if segs.count == 4, segs[2] == "seg", (segs[3].hasSuffix(".ts") || segs[3].hasSuffix(".m4s")) {
+                    let isM4s = segs[3].hasSuffix(".m4s")
+                    let rawIdx = String(segs[3].dropLast(isM4s ? 4 : 3))
+                    if let idx = Int(rawIdx) {
+                        let d = try await ls.getSegment(idx)
+                        sendHTTP(conn, code: 200, type: isM4s ? "video/iso.segment" : "video/mp2t", body: method == "HEAD" ? Data() : d, lenOverride: d.count)
+                    } else {
+                        sendHTTP(conn, code: 404, type: "text/plain", body: Data())
+                    }
                 } else {
                     sendHTTP(conn, code: 404, type: "text/plain", body: Data())
                 }

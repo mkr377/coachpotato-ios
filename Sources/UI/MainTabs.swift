@@ -608,15 +608,15 @@ struct HomeTabView: View {
                                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                                                 PosterCardView(title: item)
                                                     .contentShape(Rectangle())
+                                                    .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+                                                        searchFocused = false
+                                                        dismissKeyboard()
+                                                        directPlay.showPosterPreview(for: item, library: library)
+                                                    }
                                                     .onTapGesture {
                                                         searchFocused = false
                                                         dismissKeyboard()
                                                         directPlay.startDirectPlay(for: item, library: library)
-                                                    }
-                                                    .onLongPressGesture(minimumDuration: 0.35) {
-                                                        searchFocused = false
-                                                        dismissKeyboard()
-                                                        directPlay.showPosterPreview(for: item, library: library)
                                                     }
                                                     .onAppear {
                                                         if idx >= items.count - 6 && hasMore && !loadingMore {
@@ -993,11 +993,11 @@ struct PosterSearchScreen: View {
                             ForEach(posters) { item in
                                 PosterCardView(title: item)
                                     .contentShape(Rectangle())
+                                    .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+                                        directPlay.showPosterPreview(for: item, library: library)
+                                    }
                                     .onTapGesture {
                                         directPlay.startDirectPlay(for: item, library: library)
-                                    }
-                                    .onLongPressGesture(minimumDuration: 0.35) {
-                                        directPlay.showPosterPreview(for: item, library: library)
                                     }
                             }
                         }
@@ -1607,11 +1607,11 @@ struct FavoritesTabView: View {
                                             marqueeSubtitle: true
                                         )
                                         .contentShape(Rectangle())
+                                        .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+                                            directPlay.showPosterPreview(for: item, library: library)
+                                        }
                                         .onTapGesture {
                                             openFavorite(item)
-                                        }
-                                        .onLongPressGesture(minimumDuration: 0.35) {
-                                            directPlay.showPosterPreview(for: item, library: library)
                                         }
 
                                         Button {
@@ -2085,11 +2085,11 @@ struct HistoryListView: View {
                                         marqueeSubtitle: true
                                     )
                                     .contentShape(Rectangle())
+                                    .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+                                        directPlay.showPosterPreview(for: rec.title, historyRecord: rec, library: library)
+                                    }
                                     .onTapGesture {
                                         openHistoryRecord(rec)
-                                    }
-                                    .onLongPressGesture(minimumDuration: 0.35) {
-                                        directPlay.showPosterPreview(for: rec.title, historyRecord: rec, library: library)
                                     }
                                 }
                             }
@@ -2693,7 +2693,6 @@ struct PosterPreviewOverlayView: View {
     @State private var metaActors: String = ""
     @State private var metaIntro: String = ""
     @State private var loadedDouban: Bool = false
-    @State private var introContentHeight: CGFloat = 0
 
     private var cleanTitle: String {
         (item.name.components(separatedBy: " · ").first ?? item.name)
@@ -2769,23 +2768,26 @@ struct PosterPreviewOverlayView: View {
                         .padding(.top, 14)
                         .padding(.bottom, 12)
 
-                    // Scrollable synopsis capped at 168pt, shrinks tightly to short text
+                    // Shrink tightly to short synopsis with zero blank space; scroll only when exceeding 168pt
                     let displayIntro = metaIntro.isEmpty ? (loadedDouban ? "暂无简介" : "正在读取简介…") : metaIntro
-                    ScrollView(.vertical, showsIndicators: false) {
+                    ViewThatFits(in: .vertical) {
                         Text(displayIntro)
                             .font(.system(size: 14))
                             .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
                             .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                GeometryReader { tg in
-                                    Color.clear
-                                        .onAppear { introContentHeight = tg.size.height }
-                                        .onChange(of: tg.size.height) { h in introContentHeight = h }
-                                }
-                            )
+
+                        ScrollView(.vertical, showsIndicators: false) {
+                            Text(displayIntro)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
+                                .lineSpacing(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 168)
                     }
-                    .frame(height: introContentHeight > 0 ? min(168, introContentHeight) : nil)
                     .frame(maxHeight: 168)
 
                     // Bottom dual thumb buttons

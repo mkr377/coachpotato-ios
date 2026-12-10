@@ -2822,8 +2822,6 @@ struct PosterPreviewOverlayView: View {
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity)
-                        .layoutPriority(1)
                     }
                     .padding(.top, 16)
                 }

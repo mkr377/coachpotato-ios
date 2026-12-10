@@ -1600,27 +1600,17 @@ struct FavoritesTabView: View {
                         ScrollView {
                             LazyVGrid(columns: cols, spacing: 12) {
                                 ForEach(library.favorites) { item in
-                                    ZStack(alignment: .topTrailing) {
-                                        PosterCardView(
-                                            title: item,
-                                            subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
-                                            marqueeSubtitle: true
-                                        )
-                                        .contentShape(Rectangle())
-                                        .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
-                                            directPlay.showPosterPreview(for: item, library: library)
-                                        }
-                                        .onTapGesture {
-                                            openFavorite(item)
-                                        }
-
-                                        Button {
-                                            library.toggleFavorite(item)
-                                        } label: {
-                                            AndroidIcons.unfollowX()
-                                        }
-                                        .buttonStyle(.plain)
-                                        .padding(5)
+                                    PosterCardView(
+                                        title: item,
+                                        subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
+                                        marqueeSubtitle: true
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+                                        directPlay.showPosterPreview(for: item, library: library)
+                                    }
+                                    .onTapGesture {
+                                        openFavorite(item)
                                     }
                                 }
                             }

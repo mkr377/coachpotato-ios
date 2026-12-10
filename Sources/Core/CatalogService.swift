@@ -26,7 +26,12 @@ final class CatalogService {
     static let shared = CatalogService()
 
     private let session: URLSession
+    private final class DoubanMetaBox: NSObject {
+        let meta: DoubanMeta
+        init(_ meta: DoubanMeta) { self.meta = meta }
+    }
     private let posterCache = NSCache<NSString, NSString>()
+    private let doubanMetaCache = NSCache<NSString, DoubanMetaBox>()
     private let ua = "Coachpotato/0.5.6"
     private let doubanApiUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     private let doubanApiReferer = "https://m.douban.com/tv/"
@@ -213,6 +218,31 @@ final class CatalogService {
         return DoubanMeta(intro: "", countries: "", actors: "")
     }
 
+    func fetchDoubanMetaByTitle(doubanId: String, title: String) async -> DoubanMeta {
+        let cleanTitle = (title.components(separatedBy: " · ").first ?? title)
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = (!doubanId.isEmpty && doubanId.allSatisfy(\.isNumber))
+            ? "id:\(doubanId)"
+            : "t:\(TextFormat.titleKey(cleanTitle))"
+        if let hit = doubanMetaCache.object(forKey: cacheKey as NSString) {
+            return hit.meta
+        }
+        var result = DoubanMeta(intro: "", countries: "", actors: "")
+        if !doubanId.isEmpty && doubanId.allSatisfy(\.isNumber) {
+            result = await fetchDoubanMeta(doubanId: doubanId)
+        }
+        if result.intro.isEmpty && result.countries.isEmpty && result.actors.isEmpty && !cleanTitle.isEmpty {
+            if let foundId = await searchDoubanId(title: cleanTitle) {
+                result = await fetchDoubanMeta(doubanId: foundId)
+            }
+        }
+        if !result.intro.isEmpty || !result.countries.isEmpty || !result.actors.isEmpty || !result.note.isEmpty {
+            doubanMetaCache.setObject(DoubanMetaBox(result), forKey: cacheKey as NSString)
+        }
+        return result
+    }
+
     private static func stripEditionSuffix(_ title: String) -> String {
         let base = title.components(separatedBy: " · ").first ?? title
         return base
@@ -338,6 +368,31 @@ final class CatalogService {
             return await fetchDoubanMeta(doubanId: foundId)
         }
         return DoubanMeta(intro: "", countries: "", actors: "")
+    }
+
+    func fetchDoubanMetaByTitle(doubanId: String, title: String) async -> DoubanMeta {
+        let cleanTitle = (title.components(separatedBy: " · ").first ?? title)
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = (!doubanId.isEmpty && doubanId.allSatisfy(\.isNumber))
+            ? "id:\(doubanId)"
+            : "t:\(TextFormat.titleKey(cleanTitle))"
+        if let hit = doubanMetaCache.object(forKey: cacheKey as NSString) {
+            return hit.meta
+        }
+        var result = DoubanMeta(intro: "", countries: "", actors: "")
+        if !doubanId.isEmpty && doubanId.allSatisfy(\.isNumber) {
+            result = await fetchDoubanMeta(doubanId: doubanId)
+        }
+        if result.intro.isEmpty && result.countries.isEmpty && result.actors.isEmpty && !cleanTitle.isEmpty {
+            if let foundId = await searchDoubanId(title: cleanTitle) {
+                result = await fetchDoubanMeta(doubanId: foundId)
+            }
+        }
+        if !result.intro.isEmpty || !result.countries.isEmpty || !result.actors.isEmpty || !result.note.isEmpty {
+            doubanMetaCache.setObject(DoubanMetaBox(result), forKey: cacheKey as NSString)
+        }
+        return result
     }
 
     private func parseDoubanSubtitle(_ subtitle: String) -> (countries: String, actors: String) {

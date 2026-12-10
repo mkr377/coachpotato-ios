@@ -31,6 +31,14 @@ enum AppRoute: Hashable {
 
 @MainActor
 final class DirectPlayCoordinator: ObservableObject {
+    struct VerifiedCandidate {
+        let title: MediaTitle
+        let source: VideoSource
+        let lines: [MediaLine]
+        let lineIndex: Int
+        let bps: Double
+    }
+
     @Published var loadingItem: MediaTitle?
     @Published var statusText: String = ""
     @Published var foundCount: Int = 0
@@ -39,21 +47,62 @@ final class DirectPlayCoordinator: ObservableObject {
     @Published var errorToast: String?
     @Published var activePlayer: PlayerLaunch?
     @Published var pendingChangeSourceQuery: String?
+    @Published var previewItem: MediaTitle?
+    var previewHistoryRecord: WatchRecord?
     var deferredChangeSourceQuery: String?
 
     private var searchTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var runId: Int = 0
+    private var isSilentPrewarm: Bool = false
+    private var prewarmKey: String = ""
+    private var prewarmedCandidate: VerifiedCandidate?
+    private var prewarmedCatalogItem: MediaTitle?
 
     func cancel() {
         runId &+= 1
         searchTask?.cancel()
         searchTask = nil
+        isSilentPrewarm = false
+        prewarmKey = ""
+        prewarmedCandidate = nil
+        prewarmedCatalogItem = nil
         withAnimation(.easeIn(duration: 0.16)) {
             loadingItem = nil
             statusText = ""
             foundCount = 0
             isLocked = false
+        }
+    }
+
+    func showPosterPreview(for item: MediaTitle, historyRecord: WatchRecord? = nil, library: LibraryStore) {
+        dismissKeyboard()
+        let wk = TextFormat.titleKey(item.name)
+        let matchedHist = historyRecord ?? library.history.first(where: { TextFormat.titleKey($0.title.name) == wk })
+        previewHistoryRecord = matchedHist
+        previewItem = item
+        if matchedHist == nil {
+            startDirectPlay(for: item, library: library, silent: true)
+        }
+    }
+
+    func dismissPosterPreview(cancelPrewarm: Bool = true) {
+        previewItem = nil
+        previewHistoryRecord = nil
+        if cancelPrewarm && isSilentPrewarm {
+            cancel()
+        }
+    }
+
+    func playFromPreview(library: LibraryStore) {
+        guard let item = previewItem else { return }
+        let hist = previewHistoryRecord
+        previewItem = nil
+        previewHistoryRecord = nil
+        if let hist {
+            resumeHistoryRecord(hist, catalogItem: item, library: library)
+        } else {
+            startDirectPlay(for: item, library: library, silent: false)
         }
     }
 
@@ -106,41 +155,69 @@ final class DirectPlayCoordinator: ObservableObject {
         )
     }
 
-    func startDirectPlay(for item: MediaTitle, library: LibraryStore) {
-        dismissKeyboard()
+    func startDirectPlay(for item: MediaTitle, library: LibraryStore, silent: Bool = false) {
+        if !silent { dismissKeyboard() }
         // If watch history already has a record for this title, resume via unified projector overlay + fallback
         let wk = TextFormat.titleKey(item.name)
         if let rec = library.history.first(where: { TextFormat.titleKey($0.title.name) == wk }) {
-            resumeHistoryRecord(rec, catalogItem: item, library: library)
+            if !silent {
+                resumeHistoryRecord(rec, catalogItem: item, library: library)
+            }
+            return
+        }
+
+        // Promote an in-flight or already-completed silent prewarm for the same title!
+        if !silent && isSilentPrewarm && wk == prewarmKey {
+            if let best = prewarmedCandidate {
+                let cat = prewarmedCatalogItem ?? item
+                cancel()
+                activePlayer = PlayerLaunch(
+                    title: best.title,
+                    source: best.source,
+                    initialLines: best.lines,
+                    initialLineIndex: best.lineIndex,
+                    initialEpisodeIndex: 0,
+                    startSeconds: 0,
+                    isOffline: false,
+                    catalogItem: cat
+                )
+                return
+            }
+            // Still searching in background: seamlessly attach foreground loading overlay without restarting search
+            isSilentPrewarm = false
+            prewarmedCatalogItem = item
+            let goalLabel = library.searchStopCount > 0 ? "/\(library.searchStopCount)" : ""
+            withAnimation(.easeOut(duration: 0.18)) {
+                loadingItem = item
+                statusText = "正在手摇寻源测速… (已就绪 \(foundCount)\(goalLabel))"
+            }
             return
         }
 
         let rawEnabled = library.sources.filter(\.enabled)
         let enabled = rawEnabled.filter(\.isPremium) + rawEnabled.filter { !$0.isPremium }
         guard !enabled.isEmpty else {
-            showToast("暂无已启用的播放源，请在「我的 → 源管理」启用")
+            if !silent { showToast("暂无已启用的播放源，请在「我的 → 源管理」启用") }
             return
         }
 
         runId &+= 1
         let myRunId = runId
         searchTask?.cancel()
+        isSilentPrewarm = silent
+        prewarmKey = wk
+        prewarmedCandidate = nil
+        prewarmedCatalogItem = item
         let stopGoal = library.searchStopCount // 0 = unlimited
         let goalLabel = stopGoal > 0 ? "/\(stopGoal)" : ""
         self.foundCount = 0
         self.stopGoal = stopGoal > 0 ? stopGoal : 5
         self.isLocked = false
-        withAnimation(.easeOut(duration: 0.18)) {
-            loadingItem = item
-            statusText = "正在手摇寻源测速… (0\(goalLabel))"
-        }
-
-        struct VerifiedCandidate {
-            let title: MediaTitle
-            let source: VideoSource
-            let lines: [MediaLine]
-            let lineIndex: Int
-            let bps: Double
+        if !silent {
+            withAnimation(.easeOut(duration: 0.18)) {
+                loadingItem = item
+                statusText = "正在手摇寻源测速… (0\(goalLabel))"
+            }
         }
 
         searchTask = Task {
@@ -220,15 +297,27 @@ final class DirectPlayCoordinator: ObservableObject {
             }
 
             if let best = candidates.max(by: { $0.bps < $1.bps }) {
-                await MainActor.run {
-                    guard self.runId == myRunId else { return }
+                let keepSilent = await MainActor.run { () -> Bool in
+                    guard self.runId == myRunId else { return true }
+                    if self.isSilentPrewarm {
+                        self.prewarmedCandidate = best
+                        self.searchTask = nil
+                        return true
+                    }
                     self.isLocked = true
                     self.statusText = "最优线路已就位 · 即将开映"
+                    return false
                 }
+                if keepSilent { return }
                 try? await Task.sleep(nanoseconds: 360_000_000)
                 await MainActor.run {
                     guard self.runId == myRunId else { return }
+                    let cat = self.prewarmedCatalogItem ?? item
                     self.searchTask = nil
+                    self.isSilentPrewarm = false
+                    self.prewarmKey = ""
+                    self.prewarmedCandidate = nil
+                    self.prewarmedCatalogItem = nil
                     withAnimation(.easeIn(duration: 0.16)) {
                         self.loadingItem = nil
                         self.statusText = ""
@@ -242,19 +331,26 @@ final class DirectPlayCoordinator: ObservableObject {
                         initialEpisodeIndex: 0,
                         startSeconds: 0,
                         isOffline: false,
-                        catalogItem: item
+                        catalogItem: cat
                     )
                 }
             } else {
                 await MainActor.run {
                     guard self.runId == myRunId else { return }
                     self.searchTask = nil
-                    withAnimation(.easeIn(duration: 0.16)) {
-                        self.loadingItem = nil
-                        self.statusText = ""
-                        self.isLocked = false
+                    let wasSilent = self.isSilentPrewarm
+                    self.isSilentPrewarm = false
+                    self.prewarmKey = ""
+                    self.prewarmedCandidate = nil
+                    self.prewarmedCatalogItem = nil
+                    if !wasSilent {
+                        withAnimation(.easeIn(duration: 0.16)) {
+                            self.loadingItem = nil
+                            self.statusText = ""
+                            self.isLocked = false
+                        }
+                        self.showToast("暂未找到「\(item.name)」的可用播放源")
                     }
-                    self.showToast("暂未找到「\(item.name)」的可用播放源")
                 }
             }
         }
@@ -324,6 +420,11 @@ struct RootTabView: View {
             }
             .background(Color.white.ignoresSafeArea())
             .ignoresSafeArea(edges: .bottom)
+
+            if let preview = directPlay.previewItem {
+                PosterPreviewOverlayView(item: preview)
+                    .zIndex(85)
+            }
 
             // Centered 60fps Ice-Blue Accordion-Bellows Cinematograph loading card
             if let loading = directPlay.loadingItem {

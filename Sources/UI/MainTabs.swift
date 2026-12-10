@@ -606,19 +606,23 @@ struct HomeTabView: View {
                                             .id("home-grid-top")
                                         LazyVGrid(columns: cols, spacing: 12) {
                                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                                                Button {
-                                                    searchFocused = false
-                                                    dismissKeyboard()
-                                                    directPlay.startDirectPlay(for: item, library: library)
-                                                } label: {
-                                                    PosterCardView(title: item)
-                                                }
-                                                .buttonStyle(.plain)
-                                                .onAppear {
-                                                    if idx >= items.count - 6 && hasMore && !loadingMore {
-                                                        Task { await loadMoreHot() }
+                                                PosterCardView(title: item)
+                                                    .contentShape(Rectangle())
+                                                    .onTapGesture {
+                                                        searchFocused = false
+                                                        dismissKeyboard()
+                                                        directPlay.startDirectPlay(for: item, library: library)
                                                     }
-                                                }
+                                                    .onLongPressGesture(minimumDuration: 0.35) {
+                                                        searchFocused = false
+                                                        dismissKeyboard()
+                                                        directPlay.showPosterPreview(for: item, library: library)
+                                                    }
+                                                    .onAppear {
+                                                        if idx >= items.count - 6 && hasMore && !loadingMore {
+                                                            Task { await loadMoreHot() }
+                                                        }
+                                                    }
                                             }
                                         }
                                         .padding(.horizontal, 16)
@@ -987,12 +991,14 @@ struct PosterSearchScreen: View {
                     ScrollView {
                         LazyVGrid(columns: cols, spacing: 12) {
                             ForEach(posters) { item in
-                                Button {
-                                    directPlay.startDirectPlay(for: item, library: library)
-                                } label: {
-                                    PosterCardView(title: item)
-                                }
-                                .buttonStyle(.plain)
+                                PosterCardView(title: item)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        directPlay.startDirectPlay(for: item, library: library)
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.35) {
+                                        directPlay.showPosterPreview(for: item, library: library)
+                                    }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1595,16 +1601,18 @@ struct FavoritesTabView: View {
                             LazyVGrid(columns: cols, spacing: 12) {
                                 ForEach(library.favorites) { item in
                                     ZStack(alignment: .topTrailing) {
-                                        Button {
+                                        PosterCardView(
+                                            title: item,
+                                            subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
+                                            marqueeSubtitle: true
+                                        )
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
                                             openFavorite(item)
-                                        } label: {
-                                            PosterCardView(
-                                                title: item,
-                                                subtitleOverride: watchSummary(for: item) ?? (item.note.isEmpty ? "点击播放" : item.note),
-                                                marqueeSubtitle: true
-                                            )
                                         }
-                                        .buttonStyle(.plain)
+                                        .onLongPressGesture(minimumDuration: 0.35) {
+                                            directPlay.showPosterPreview(for: item, library: library)
+                                        }
 
                                         Button {
                                             library.toggleFavorite(item)
@@ -2070,17 +2078,19 @@ struct HistoryListView: View {
                         ScrollView {
                             LazyVGrid(columns: cols, spacing: 12) {
                                 ForEach(library.history) { rec in
-                                    Button {
+                                    let sub = (rec.episodeName.isEmpty ? "" : "\(rec.episodeName) · ") + "看到 \(TextFormat.clock(rec.seconds))"
+                                    PosterCardView(
+                                        title: rec.title,
+                                        subtitleOverride: sub,
+                                        marqueeSubtitle: true
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
                                         openHistoryRecord(rec)
-                                    } label: {
-                                        let sub = (rec.episodeName.isEmpty ? "" : "\(rec.episodeName) · ") + "看到 \(TextFormat.clock(rec.seconds))"
-                                        PosterCardView(
-                                            title: rec.title,
-                                            subtitleOverride: sub,
-                                            marqueeSubtitle: true
-                                        )
                                     }
-                                    .buttonStyle(.plain)
+                                    .onLongPressGesture(minimumDuration: 0.35) {
+                                        directPlay.showPosterPreview(for: rec.title, historyRecord: rec, library: library)
+                                    }
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -2663,5 +2673,215 @@ struct WebDavSettingsSheet: View {
         cfg = cleared
         statusMessage = ""
         onClose()
+    }
+}
+
+// MARK: - Long-Press Poster Preview Overlay (1:1 Android Dynamic-Island Spring Card, Zero Haptics)
+
+struct PosterPreviewOverlayView: View {
+    let item: MediaTitle
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var directPlay: DirectPlayCoordinator
+
+    @State private var backdropAlpha: Double = 0
+    @State private var cardScale: CGFloat = 0.80
+    @State private var cardAlpha: Double = 0
+    @State private var isDismissing: Bool = false
+
+    @State private var metaNote: String = ""
+    @State private var metaCountries: String = ""
+    @State private var metaActors: String = ""
+    @State private var metaIntro: String = ""
+    @State private var loadedDouban: Bool = false
+    @State private var introContentHeight: CGFloat = 0
+
+    private var cleanTitle: String {
+        (item.name.components(separatedBy: " · ").first ?? item.name)
+            .replacingOccurrences(of: "\\s*第\\s*\\d+\\s*[集期话話].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var doubanId: String {
+        if item.key.hasPrefix("douban:") {
+            let id = String(item.key.dropFirst("douban:".count))
+            if id.allSatisfy(\.isNumber) { return id }
+        }
+        return ""
+    }
+
+    private var hasHistory: Bool {
+        directPlay.previewHistoryRecord != nil
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let cardWidth = min(380, geo.size.width * 0.88)
+            ZStack {
+                Color.black.opacity(0.50 * backdropAlpha)
+                    .ignoresSafeArea()
+                    .onTapGesture { dismissAnimated() }
+
+                VStack(alignment: .leading, spacing: 0) {
+                    // Header: left poster + right pure Douban metadata
+                    HStack(alignment: .top, spacing: 14) {
+                        RemotePosterImage(urlString: item.cover, titleName: cleanTitle, preferDouban: true)
+                            .frame(width: 86, height: 120)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(cleanTitle.isEmpty ? item.name : cleanTitle)
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(inkColor)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                            if !metaNote.isEmpty {
+                                Text(metaNote)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(secondaryColor)
+                                    .lineLimit(2)
+                                    .padding(.top, 6)
+                            }
+
+                            if !metaCountries.isEmpty {
+                                Text("地区：\(metaCountries)")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(secondaryColor)
+                                    .lineLimit(1)
+                                    .padding(.top, 6)
+                            }
+
+                            if !metaActors.isEmpty {
+                                Text("主演：\(metaActors)")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(secondaryColor)
+                                    .lineLimit(2)
+                                    .padding(.top, 4)
+                            }
+                        }
+                        .padding(.top, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    Rectangle()
+                        .fill(Color(red: 0xEE / 255.0, green: 0xEF / 255.0, blue: 0xF2 / 255.0))
+                        .frame(height: 1)
+                        .padding(.top, 14)
+                        .padding(.bottom, 12)
+
+                    // Scrollable synopsis capped at 168pt, shrinks tightly to short text
+                    let displayIntro = metaIntro.isEmpty ? (loadedDouban ? "暂无简介" : "正在读取简介…") : metaIntro
+                    ScrollView(.vertical, showsIndicators: false) {
+                        Text(displayIntro)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
+                            .lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                GeometryReader { tg in
+                                    Color.clear
+                                        .onAppear { introContentHeight = tg.size.height }
+                                        .onChange(of: tg.size.height) { h in introContentHeight = h }
+                                }
+                            )
+                    }
+                    .frame(height: introContentHeight > 0 ? min(168, introContentHeight) : nil)
+                    .frame(maxHeight: 168)
+
+                    // Bottom dual thumb buttons
+                    HStack(spacing: 10) {
+                        let isFav = library.isFavorite(item)
+                        Button {
+                            library.toggleFavorite(item)
+                        } label: {
+                            Text(isFav ? "已收藏" : "加入收藏")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(isFav ? brandBlue : inkColor)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    isFav
+                                        ? Color(red: 0xDD / 255.0, green: 0xF2 / 255.0, blue: 0xFC / 255.0)
+                                        : Color(red: 0xF1 / 255.0, green: 0xF3 / 255.0, blue: 0xF6 / 255.0)
+                                )
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            directPlay.playFromPreview(library: library)
+                        } label: {
+                            Text(hasHistory ? "继续播放" : "立即播放")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(brandBlue)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .layoutPriority(1)
+                    }
+                    .padding(.top, 16)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 18)
+                .padding(.bottom, 16)
+                .frame(width: cardWidth)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 22))
+                .shadow(color: Color.black.opacity(0.18), radius: 22, y: 10)
+                .scaleEffect(cardScale)
+                .opacity(cardAlpha)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            // Only seed note if this is a Douban catalog item; never leak source/line/history strings
+            if !doubanId.isEmpty { metaNote = item.note }
+            metaCountries = item.countries
+            metaActors = item.actors
+            metaIntro = item.summary
+
+            // Dynamic-Island spring overshoot entrance
+            withAnimation(.easeOut(duration: 0.19)) {
+                backdropAlpha = 1
+            }
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.68)) {
+                cardScale = 1.0
+                cardAlpha = 1.0
+            }
+        }
+        .task(id: item.key) {
+            let meta = await CatalogService.shared.fetchDoubanMetaByTitle(doubanId: doubanId, title: cleanTitle.isEmpty ? item.name : cleanTitle)
+            if Task.isCancelled { return }
+            await MainActor.run {
+                if !meta.note.isEmpty { metaNote = meta.note }
+                if !meta.countries.isEmpty { metaCountries = meta.countries }
+                if !meta.actors.isEmpty { metaActors = meta.actors }
+                if !meta.intro.isEmpty { metaIntro = meta.intro }
+                loadedDouban = true
+            }
+        }
+    }
+
+    private func dismissAnimated() {
+        guard !isDismissing else { return }
+        isDismissing = true
+        // Dynamic-Island slight puff-out before shrinking away
+        withAnimation(.easeOut(duration: 0.06)) {
+            cardScale = 1.035
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) {
+            withAnimation(.easeIn(duration: 0.16)) {
+                backdropAlpha = 0
+                cardScale = 0.80
+                cardAlpha = 0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
+                directPlay.dismissPosterPreview(cancelPrewarm: true)
+            }
+        }
     }
 }

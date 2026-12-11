@@ -561,27 +561,90 @@ final class CatalogService {
         return try await fetchMacCmsLines(source: source, remoteId: item.remoteId)
     }
 
+    private static func extractSeasonNumber(_ raw: String) -> Int {
+        let base = raw.components(separatedBy: " · ").first ?? raw
+        let map: [String: Int] = ["一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
+        func parseNum(_ tok: String) -> Int {
+            if let v = Int(tok) { return v }
+            return map[tok] ?? 0
+        }
+        if let rx = try? NSRegularExpression(pattern: "第\\s*([0-9一二三四五六七八九十]+)\\s*[季部]"),
+           let m = rx.firstMatch(in: base, range: NSRange(base.startIndex..., in: base)),
+           let r = Range(m.range(at: 1), in: base) {
+            return parseNum(String(base[r]))
+        }
+        if let rx = try? NSRegularExpression(pattern: "(?i)(?:season\\s*|\\bs)([0-9]{1,2})\\b"),
+           let m = rx.firstMatch(in: base, range: NSRange(base.startIndex..., in: base)),
+           let r = Range(m.range(at: 1), in: base) {
+            return parseNum(String(base[r]))
+        }
+        if let rx = try? NSRegularExpression(pattern: "([2-9])\\s*$"),
+           let m = rx.firstMatch(in: base.trimmingCharacters(in: .whitespaces), range: NSRange(base.trimmingCharacters(in: .whitespaces).startIndex..., in: base.trimmingCharacters(in: .whitespaces))),
+           let r = Range(m.range(at: 1), in: base.trimmingCharacters(in: .whitespaces)) {
+            return parseNum(String(base.trimmingCharacters(in: .whitespaces)[r]))
+        }
+        return 0
+    }
+
+    private static func normSeasonTitleKey(_ raw: String) -> String {
+        var k = TextFormat.titleKey(raw)
+        let pairs = [("第一季", "第1季"), ("第二季", "第2季"), ("第三季", "第3季"),
+                     ("第四季", "第4季"), ("第五季", "第5季"), ("第六季", "第6季"),
+                     ("第七季", "第7季"), ("第八季", "第8季"), ("第九季", "第9季")]
+        for (cn, num) in pairs { k = k.replacingOccurrences(of: cn, with: num) }
+        return k
+    }
+
+    private static func pickStrictTitleMatch(_ found: [MediaTitle], workTitle: String, wkBase: String) -> MediaTitle? {
+        guard !found.isEmpty else { return nil }
+        let wantSeason = extractSeasonNumber(workTitle)
+        let normWant = normSeasonTitleKey(workTitle)
+        guard !normWant.isEmpty else { return nil }
+        if let exact = found.first(where: { normSeasonTitleKey($0.name) == normWant }) {
+            return exact
+        }
+        for cand in found {
+            let candSeason = extractSeasonNumber(cand.name)
+            if wantSeason > 0 && candSeason != wantSeason { continue }
+            if wantSeason == 0 && candSeason > 1 { continue }
+            let ck = normSeasonTitleKey(cand.name)
+            if ck.isEmpty { continue }
+            if ck.contains(normWant) { return cand }
+            if wantSeason > 0 && !wkBase.isEmpty && ck.contains(wkBase) && candSeason == wantSeason { return cand }
+            if wantSeason == 0 && !wkBase.isEmpty && (ck == wkBase || (wkBase.count >= 3 && (ck.contains(wkBase) || wkBase.contains(ck)))) { return cand }
+        }
+        return nil
+    }
+
     /// Seamless fallback when a saved history source host is reset/down: concurrently find the first working source with matching title & playable stream.
     func findWorkingFallback(titleName: String, excludeApi: String, sources: [VideoSource]) async -> (source: VideoSource, title: MediaTitle, lines: [MediaLine])? {
         let workTitle = titleName.components(separatedBy: " · ").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? titleName
+        let compactTitle = workTitle.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
         let strippedYear = workTitle.replacingOccurrences(of: "\\s*(?:19|20)\\d{2}\\s*$", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedBase = Self.stripEditionSuffix(workTitle).replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
         let wk = TextFormat.titleKey(workTitle)
-        let wkAlt = TextFormat.titleKey(strippedYear)
+        let wkBase = TextFormat.titleKey(strippedBase.isEmpty ? strippedYear : strippedBase)
         let pool = sources.filter { $0.enabled && $0.api != excludeApi }
         guard !pool.isEmpty, !wk.isEmpty else { return nil }
+
+        var queries: [String] = []
+        for q in [compactTitle, workTitle, strippedYear, strippedBase] where !q.isEmpty && !queries.contains(q) {
+            queries.append(q)
+        }
 
         return await withTaskGroup(of: (VideoSource, MediaTitle, [MediaLine])?.self) { group in
             for src in pool {
                 group.addTask {
-                    var found = (try? await self.search(source: src, keyword: workTitle)) ?? []
-                    if found.isEmpty && !strippedYear.isEmpty && strippedYear != workTitle {
-                        found = (try? await self.search(source: src, keyword: strippedYear)) ?? []
+                    var picked: MediaTitle? = nil
+                    for q in queries {
+                        let found = (try? await self.search(source: src, keyword: q)) ?? []
+                        if let hit = Self.pickStrictTitleMatch(found, workTitle: workTitle, wkBase: wkBase) {
+                            picked = hit
+                            break
+                        }
                     }
-                    guard !found.isEmpty,
-                          let picked = found.first(where: { let k = TextFormat.titleKey($0.name); return k == wk || (!wkAlt.isEmpty && k == wkAlt) })
-                              ?? found.first(where: { let k = TextFormat.titleKey($0.name); return !wkAlt.isEmpty && (k.contains(wkAlt) || wkAlt.contains(k)) })
-                              ?? found.first,
+                    guard let picked,
                           let lines = try? await self.fetchLines(source: src, item: picked),
                           !lines.isEmpty else {
                         return nil

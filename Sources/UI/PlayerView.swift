@@ -961,11 +961,12 @@ struct PlayerScreen: View {
                 if item.status == .readyToPlay && player.timeControlStatus == .playing {
                     loadingText = ""
                     if let lineName = currentLine?.name, !lineName.isEmpty {
-                        let srcApi = launch.source?.api ?? resolvedTitle.sourceApi
-                        let pKey = "\(srcApi)|\(resolvedTitle.name)|\(lineName)"
+                        let titleObj = resolvedTitle ?? launch.title
+                        let srcApi = launch.source?.api ?? titleObj.sourceApi
+                        let pKey = "\(srcApi)|\(titleObj.name)|\(lineName)"
                         if savedPreferredLineKey != pKey {
                             savedPreferredLineKey = pKey
-                            library.rememberPreferredLine(sourceApi: srcApi, titleName: resolvedTitle.name, lineName: lineName)
+                            library.rememberPreferredLine(sourceApi: srcApi, titleName: titleObj.name, lineName: lineName)
                         }
                     }
                 } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {

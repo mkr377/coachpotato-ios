@@ -341,6 +341,31 @@ final class LibraryStore: ObservableObject {
         return added
     }
 
+    func preferredLine(sourceApi: String, titleName: String) -> String {
+        let wk = TextFormat.titleKey(titleName.components(separatedBy: " · ").first ?? titleName)
+        guard !sourceApi.isEmpty, !wk.isEmpty else { return "" }
+        let dict = UserDefaults.standard.dictionary(forKey: "preferred_lines_v1") as? [String: String] ?? [:]
+        return dict["\(sourceApi)|\(wk)"] ?? ""
+    }
+
+    func rememberPreferredLine(sourceApi: String, titleName: String, lineName: String) {
+        let cleanLine = lineName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wk = TextFormat.titleKey(titleName.components(separatedBy: " · ").first ?? titleName)
+        guard !sourceApi.isEmpty, !wk.isEmpty, !cleanLine.isEmpty else { return }
+        var dict = UserDefaults.standard.dictionary(forKey: "preferred_lines_v1") as? [String: String] ?? [:]
+        dict["\(sourceApi)|\(wk)"] = cleanLine
+        UserDefaults.standard.set(dict, forKey: "preferred_lines_v1")
+    }
+
+    func orderLinesWithPreferred(_ lines: [MediaLine], sourceApi: String, titleName: String) -> [MediaLine] {
+        let pref = preferredLine(sourceApi: sourceApi, titleName: titleName)
+        guard !pref.isEmpty else { return lines }
+        var out: [MediaLine] = []
+        for l in lines where l.name == pref { out.append(l) }
+        for l in lines where l.name != pref { out.append(l) }
+        return out
+    }
+
     func isFavorite(_ title: MediaTitle) -> Bool {
         let wk = TextFormat.titleKey(title.name)
         return favorites.contains { TextFormat.titleKey($0.name) == wk }

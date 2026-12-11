@@ -142,6 +142,9 @@ struct PlayerScreen: View {
 
     // Gesture feedback
     @State private var gestureHint = ""
+    @State private var isHolding2x = false
+    @State private var preHoldRate: Float = 1.0
+    @State private var savedPreferredLineKey = ""
     @State private var dragMode = 0 // 0=none, 1=seek, 2=brightness, 3=volume
     @State private var dragStartSec: Double = 0
     @State private var dragStartBright: CGFloat = 0.5
@@ -446,10 +449,32 @@ struct PlayerScreen: View {
                 .gesture(
                     DragGesture(minimumDistance: 12)
                         .onChanged { val in
+                            if isHolding2x { return }
                             handleDragChanged(val, width: max(1, width), height: max(1, height))
                         }
                         .onEnded { val in
+                            if isHolding2x { return }
                             handleDragEnded(val)
+                        }
+                )
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.38)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .onChanged { value in
+                            if case .second(true, _) = value, !isHolding2x, isPlaying {
+                                isHolding2x = true
+                                preHoldRate = playbackRate
+                                let fast = max(2.0, playbackRate)
+                                player.rate = fast
+                                gestureHint = String(format: "%.3gx 快进中", fast)
+                            }
+                        }
+                        .onEnded { _ in
+                            if isHolding2x {
+                                isHolding2x = false
+                                if isPlaying { player.rate = preHoldRate }
+                                gestureHint = ""
+                            }
                         }
                 )
 
@@ -935,6 +960,14 @@ struct PlayerScreen: View {
                 }
                 if item.status == .readyToPlay && player.timeControlStatus == .playing {
                     loadingText = ""
+                    if let lineName = currentLine?.name, !lineName.isEmpty {
+                        let srcApi = launch.source?.api ?? resolvedTitle.sourceApi
+                        let pKey = "\(srcApi)|\(resolvedTitle.name)|\(lineName)"
+                        if savedPreferredLineKey != pKey {
+                            savedPreferredLineKey = pKey
+                            library.rememberPreferredLine(sourceApi: srcApi, titleName: resolvedTitle.name, lineName: lineName)
+                        }
+                    }
                 } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
                     loadingText = "正在缓冲视频…"
                 } else if item.status == .failed {
@@ -972,17 +1005,40 @@ struct PlayerScreen: View {
                         }
                     }
                     let fetched = try await CatalogService.shared.fetchLines(source: src, item: targetItem)
+                    let savedPrefLine = await MainActor.run {
+                        library.preferredLine(sourceApi: src.api, titleName: targetItem.name)
+                    }
+                    let wantLineRaw = launch.resumeLineName.isEmpty ? savedPrefLine : launch.resumeLineName
+                    let wantEpRaw = launch.resumeEpisodeName
+                    var autoLineIdx = 0
+                    if wantEpRaw.isEmpty && fetched.count > 1 {
+                        let prefIdx = !wantLineRaw.isEmpty ? fetched.firstIndex(where: { TextFormat.titleKey($0.name) == TextFormat.titleKey(wantLineRaw) }) : nil
+                        var checkOrder: [Int] = []
+                        if let pi = prefIdx { checkOrder.append(pi) }
+                        for idx in fetched.indices where idx != prefIdx { checkOrder.append(idx) }
+                        for idx in checkOrder.prefix(6) {
+                            if let ep0 = fetched[idx].episodes.first,
+                               (try? await CatalogService.shared.probeSpeed(mediaUrl: ep0.url)) != nil {
+                                autoLineIdx = idx
+                                break
+                            }
+                        }
+                    } else if !wantLineRaw.isEmpty,
+                              let pi = fetched.firstIndex(where: { TextFormat.titleKey($0.name) == TextFormat.titleKey(wantLineRaw) }) {
+                        autoLineIdx = pi
+                    }
+                    let chosenAutoLine = autoLineIdx
                     await MainActor.run {
                         resolvedTitle = targetItem
                         if !targetItem.cover.isEmpty {
                             library.updateCover(forTitleName: targetItem.name, cover: targetItem.cover)
                         }
                         lines = fetched
-                        var targetLine = 0
+                        var targetLine = chosenAutoLine
                         var targetEp = 0
                         var targetSec = launch.startSeconds
-                        let wantLine = TextFormat.titleKey(launch.resumeLineName)
-                        let wantEp = TextFormat.titleKey(launch.resumeEpisodeName)
+                        let wantLine = TextFormat.titleKey(wantLineRaw)
+                        let wantEp = TextFormat.titleKey(wantEpRaw)
                         if !wantEp.isEmpty {
                             var matched = false
                             if !wantLine.isEmpty {

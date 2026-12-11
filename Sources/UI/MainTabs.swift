@@ -1495,13 +1495,35 @@ struct AggregateSearchScreen: View {
                 return
             }
             await updateBucket(src.id, runId: runId) { b in b.items = found; b.status = "检测首集" }
-            let lines = try await CatalogService.shared.fetchLines(source: src, item: found[0])
+            let rawLines = try await CatalogService.shared.fetchLines(source: src, item: found[0])
             if Task.isCancelled { return }
-            guard let firstEp = lines.first?.episodes.first else {
+            let orderedLines = await MainActor.run {
+                library.orderLinesWithPreferred(rawLines, sourceApi: src.api, titleName: found[0].name)
+            }
+            var passedBps: Double? = nil
+            var passedLineName = ""
+            var lastErr: Error? = nil
+            for line in orderedLines.prefix(6) {
+                if Task.isCancelled { return }
+                guard let ep0 = line.episodes.first else { continue }
+                do {
+                    passedBps = try await CatalogService.shared.probeSpeed(mediaUrl: ep0.url)
+                    passedLineName = line.name
+                    break
+                } catch {
+                    lastErr = error
+                }
+            }
+            guard let bps = passedBps else {
+                if let err = lastErr { throw err }
                 await updateBucket(src.id, runId: runId) { $0.status = "首集失败" }
                 return
             }
-            let bps = try await CatalogService.shared.probeSpeed(mediaUrl: firstEp.url)
+            if !passedLineName.isEmpty {
+                await MainActor.run {
+                    library.rememberPreferredLine(sourceApi: src.api, titleName: found[0].name, lineName: passedLineName)
+                }
+            }
             if Task.isCancelled { return }
             await updateBucket(src.id, runId: runId) { b in
                 b.verified = true

@@ -583,11 +583,24 @@ final class CatalogService {
                               ?? found.first(where: { let k = TextFormat.titleKey($0.name); return !wkAlt.isEmpty && (k.contains(wkAlt) || wkAlt.contains(k)) })
                               ?? found.first,
                           let lines = try? await self.fetchLines(source: src, item: picked),
-                          let firstEp = lines.first?.episodes.first,
-                          (try? await self.probeSpeed(mediaUrl: firstEp.url)) != nil else {
+                          !lines.isEmpty else {
                         return nil
                     }
-                    return (src, picked, lines)
+                    var orderedLines = lines
+                    var workedIdx: Int? = nil
+                    for (idx, line) in lines.prefix(6).enumerated() {
+                        guard let ep0 = line.episodes.first else { continue }
+                        if (try? await self.probeSpeed(mediaUrl: ep0.url)) != nil {
+                            workedIdx = idx
+                            break
+                        }
+                    }
+                    guard let wi = workedIdx else { return nil }
+                    if wi > 0 {
+                        let good = orderedLines.remove(at: wi)
+                        orderedLines.insert(good, at: 0)
+                    }
+                    return (src, picked, orderedLines)
                 }
             }
             for await res in group {
@@ -828,6 +841,20 @@ final class CatalogService {
         return out
     }
 
+    static func findTsSyncOffset(_ data: Data) -> Int {
+        guard data.count >= 377 else { return -1 }
+        let limit = min(data.count - 377, 8192)
+        return data.withUnsafeBytes { raw -> Int in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+            for i in 0...limit {
+                if ptr[i] == 0x47 && ptr[i + 188] == 0x47 && ptr[i + 376] == 0x47 {
+                    return i
+                }
+            }
+            return -1
+        }
+    }
+
     // MARK: - Preflight & Speed Probe (512 KB / 1.2s)
 
     func probeSpeed(mediaUrl: String) async throws -> Double {
@@ -902,11 +929,11 @@ final class CatalogService {
             throw NSError(domain: "Coachpotato", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
         var prefix = Data()
-        prefix.reserveCapacity(256)
+        prefix.reserveCapacity(8192)
         var totalBytes = 0
         let maxBytes = 524_288
         for try await byte in byteStream {
-            if prefix.count < 256 { prefix.append(byte) }
+            if prefix.count < 8192 { prefix.append(byte) }
             totalBytes += 1
             if totalBytes >= maxBytes { break }
             if totalBytes >= 8192 && (totalBytes & 4095) == 0 && Date().timeIntervalSince(start) >= 1.2 {
@@ -916,7 +943,7 @@ final class CatalogService {
         guard totalBytes >= 8 else {
             throw NSError(domain: "Coachpotato", code: -7, userInfo: [NSLocalizedDescriptionKey: "分段为空"])
         }
-        if let textPrefix = String(data: prefix, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        if let textPrefix = String(data: prefix.prefix(256), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            textPrefix.hasPrefix("<!doctype") || textPrefix.hasPrefix("<html") || textPrefix.hasPrefix("{") || textPrefix.hasPrefix("[") {
             throw NSError(domain: "Coachpotato", code: -7, userInfo: [NSLocalizedDescriptionKey: "返回非视频数据"])
         }
@@ -926,7 +953,7 @@ final class CatalogService {
                 || (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF)
                 || (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38)
                 || (b0 == 0x42 && b1 == 0x4D)
-            if disguisedImage {
+            if disguisedImage && Self.findTsSyncOffset(prefix) <= 0 {
                 throw NSError(domain: "Coachpotato", code: -9, userInfo: [NSLocalizedDescriptionKey: "图片伪装分片不兼容"])
             }
         }

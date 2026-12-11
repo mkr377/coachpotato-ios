@@ -740,7 +740,7 @@ final class DownloadEngine: ObservableObject {
                         data = try decryptAES128(cipher: data, key: keyData, iv: iv)
                     }
                 }
-                return data
+                return Self.stripDisguisedTsHeader(data)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -1739,6 +1739,22 @@ final class DownloadEngine: ObservableObject {
             try data.write(to: target)
             try? fm.removeItem(at: tmp)
         }
+    }
+
+    private static func stripDisguisedTsHeader(_ data: Data) -> Data {
+        guard data.count >= 377 else { return data }
+        let b0 = data[data.startIndex]
+        if b0 == 0x47 { return data }
+        let b1 = data[data.startIndex + 1]
+        let b2 = data[data.startIndex + 2]
+        let b3 = data[data.startIndex + 3]
+        let imageHeader = (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47)
+            || (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF)
+            || (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38)
+            || (b0 == 0x42 && b1 == 0x4D)
+        guard imageHeader else { return data }
+        let off = CatalogService.findTsSyncOffset(data)
+        return off > 0 ? data.subdata(in: (data.startIndex + off)..<data.endIndex) : data
     }
 
     private func decryptAES128(cipher: Data, key: Data, iv: Data) throws -> Data {

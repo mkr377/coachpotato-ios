@@ -573,11 +573,7 @@ struct PlayerScreen: View {
             if !isFullscreen || showControls {
                 HStack(alignment: .center) {
                     Button {
-                        if isFullscreen {
-                            toggleFullscreen(false)
-                        } else {
-                            closePlayer()
-                        }
+                        closePlayer()
                     } label: {
                         ZStack {
                             RoundedRectangle(cornerRadius: 18)

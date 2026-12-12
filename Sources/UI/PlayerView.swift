@@ -157,6 +157,7 @@ struct PlayerScreen: View {
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
     @State private var isClosed = false
+    @State private var isClosing = false
     @State private var lastSavedBucket: Int = -1
 
     private var currentLine: MediaLine? {
@@ -753,7 +754,36 @@ struct PlayerScreen: View {
     }
 
     private func closePlayer() {
-        cleanup()
+        guard !isClosing else { return }
+        isClosing = true
+        activeDropdown = nil
+        showLandscapeEpisodesSheet = false
+        showIntroSheet = false
+        showControls = false
+
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        let isLandscapeNow = (scene?.interfaceOrientation.isLandscape == true) && UIDevice.current.userInterfaceIdiom == .phone
+
+        if isFullscreen || isLandscapeNow {
+            if let scene, isLandscapeNow {
+                // Keep the paused video frame covering the presenting screen while rotating back to portrait
+                cleanup(restoreOrientation: false, clearItem: false)
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+                    player.replaceCurrentItem(with: nil)
+                    finishDismiss()
+                }
+                return
+            }
+            cleanup(restoreOrientation: false, clearItem: true)
+            isFullscreen = false
+        } else {
+            cleanup(restoreOrientation: false, clearItem: true)
+        }
+        finishDismiss()
+    }
+
+    private func finishDismiss() {
         if let onClose {
             onClose()
         } else {
@@ -1473,11 +1503,17 @@ struct PlayerScreen: View {
         )
     }
 
-    private func cleanup() {
+    private func cleanup(restoreOrientation: Bool = true, clearItem: Bool = true) {
+        if isClosed {
+            if clearItem {
+                player.replaceCurrentItem(with: nil)
+            }
+            return
+        }
         isClosed = true
         doubleTapHideTask?.cancel()
         doubleTapHideTask = nil
-        if isFullscreen { toggleFullscreen(false) }
+        if restoreOrientation && isFullscreen { toggleFullscreen(false) }
         saveWatch()
         library.triggerAutoSyncIfEnabled()
         if let obs = timeObserver {
@@ -1490,7 +1526,9 @@ struct PlayerScreen: View {
         }
         player.pause()
         pipController.release()
-        player.replaceCurrentItem(with: nil)
+        if clearItem {
+            player.replaceCurrentItem(with: nil)
+        }
         frameGrabber?.release()
         frameGrabber = nil
         liveHandle?.close()

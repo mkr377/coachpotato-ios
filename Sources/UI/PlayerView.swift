@@ -859,10 +859,10 @@ struct PlayerScreen: View {
 
     @ViewBuilder
     private func landscapeEpisodesOverlay(size: CGSize, safeInsets: EdgeInsets) -> some View {
-        let panelHeight = max(160, floor(size.height * 0.5))
-        let sidePad = max(8, max(safeInsets.leading, safeInsets.trailing))
-        let bottomPad = max(4, safeInsets.bottom > 0 ? 6 : 4)
-        let innerPanelWidth = max(200, size.width - sidePad * 2)
+        let panelHeight: CGFloat = max(160, floor(size.height * 0.5))
+        let sidePad: CGFloat = max(8, max(safeInsets.leading, safeInsets.trailing))
+        let bottomPad: CGFloat = safeInsets.bottom > 0 ? 6 : 4
+        let innerPanelWidth: CGFloat = max(200, size.width - sidePad * 2)
 
         ZStack(alignment: .bottom) {
             Color.black.opacity(0.35)

@@ -412,6 +412,11 @@ struct PlayerScreen: View {
                         activeDropdown = nil
                     }
                 }
+
+                if showLandscapeEpisodesSheet {
+                    landscapeEpisodesOverlay(size: geo.size, safeInsets: geo.safeAreaInsets)
+                        .zIndex(120)
+                }
             }
             .coordinateSpace(name: "player-root")
             .background(isFullscreen ? Color.black : appBgColor)
@@ -427,10 +432,6 @@ struct PlayerScreen: View {
         }
         .sheet(isPresented: $showDownloadsSheet) {
             DownloadsManageView(onClose: { showDownloadsSheet = false })
-                .preferredColorScheme(library.isDarkMode ? .dark : .light)
-        }
-        .sheet(isPresented: $showLandscapeEpisodesSheet) {
-            landscapeEpisodesSheet
                 .preferredColorScheme(library.isDarkMode ? .dark : .light)
         }
         .onAppear { setupAndStart() }
@@ -704,7 +705,9 @@ struct PlayerScreen: View {
             if wide || isFullscreen {
                 Button {
                     if let l = currentLine, !l.episodes.isEmpty {
-                        showLandscapeEpisodesSheet = true
+                        withAnimation(.easeOut(duration: 0.20)) {
+                            showLandscapeEpisodesSheet = true
+                        }
                     }
                 } label: {
                     AndroidIcons.playerGlyph(.episodes, color: (currentLine?.episodes.isEmpty == false) ? .white : .gray, scale: 0.8)
@@ -738,6 +741,7 @@ struct PlayerScreen: View {
 
     private func toggleFullscreen(_ enter: Bool) {
         activeDropdown = nil
+        showLandscapeEpisodesSheet = false
         if enter { showIntroSheet = false }
         showControls = true
         isFullscreen = enter
@@ -853,47 +857,91 @@ struct PlayerScreen: View {
         }
     }
 
-    private var landscapeEpisodesSheet: some View {
-        NavigationStack {
-            ScrollView {
-                if let l = currentLine {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 6)], spacing: 6) {
-                        ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
-                            let selected = idx == episodeIndex
-                            Button {
-                                episodeIndex = idx
-                                showLandscapeEpisodesSheet = false
-                                playCurrent(seekTo: 0)
-                            } label: {
-                                Text(ep.name)
-                                    .font(.system(size: 12, weight: selected ? .bold : .regular))
-                                    .foregroundStyle(selected ? episodeActiveTextColor : episodeInactiveTextColor)
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 48)
-                                    .background(selected ? episodeActiveBgColor : pillInactiveColor)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .stroke(selected ? episodeActiveBorderColor : .clear, lineWidth: 1.5)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
+    @ViewBuilder
+    private func landscapeEpisodesOverlay(size: CGSize, safeInsets: EdgeInsets) -> some View {
+        let panelHeight = max(160, floor(size.height * 0.5))
+        let sidePad = max(8, max(safeInsets.leading, safeInsets.trailing))
+        let bottomPad = max(4, safeInsets.bottom > 0 ? 6 : 4)
+        let innerPanelWidth = max(200, size.width - sidePad * 2)
+
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeIn(duration: 0.16)) {
+                        showLandscapeEpisodesSheet = false
                     }
-                    .padding(16)
+                }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Text("选集 · \(currentLine?.name ?? "")")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(inkColor)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button {
+                        withAnimation(.easeIn(duration: 0.16)) {
+                            showLandscapeEpisodesSheet = false
+                        }
+                    } label: {
+                        AndroidIcons.playerGlyph(.close, color: inkColor, scale: 0.72)
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 12))
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 4)
+                .frame(height: 48)
+
+                ScrollView {
+                    if let l = currentLine {
+                        LazyVGrid(columns: androidEpisodeGridColumns(width: innerPanelWidth), spacing: 4) {
+                            ForEach(Array(l.episodes.enumerated()), id: \.offset) { idx, ep in
+                                let selected = idx == episodeIndex
+                                Button {
+                                    episodeIndex = idx
+                                    withAnimation(.easeIn(duration: 0.16)) {
+                                        showLandscapeEpisodesSheet = false
+                                    }
+                                    playCurrent(seekTo: 0)
+                                } label: {
+                                    Text(ep.name)
+                                        .font(.system(size: 12, weight: selected ? .bold : .regular))
+                                        .foregroundStyle(selected ? episodeActiveTextColor : episodeInactiveTextColor)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 2)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 48)
+                                        .background(selected ? episodeActiveBgColor : pillInactiveColor)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(selected ? episodeActiveBorderColor : .clear, lineWidth: 1.5)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                    }
                 }
             }
-            .background(appBgColor)
-            .navigationTitle("选集 · \(currentLine?.name ?? "")")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { showLandscapeEpisodesSheet = false }
-                }
-            }
+            .frame(maxWidth: .infinity)
+            .frame(height: panelHeight)
+            .background(surfaceBgColor)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(borderStrokeColor, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.28), radius: 14, y: 4)
+            .padding(.horizontal, sidePad)
+            .padding(.bottom, bottomPad)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .presentationDetents([.medium])
+        .frame(width: size.width, height: size.height)
     }
 
     private var batchDownloadSheet: some View {

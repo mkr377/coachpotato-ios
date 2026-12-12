@@ -4,6 +4,7 @@ import SwiftUI
 /// in Coachpotato Palette B (Ice-Blue & Cyan), with pure volumetric dust-mote light beam
 /// (no play triangle inside the beam).
 struct BellowsProjectorView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let isLocked: Bool
 
     private struct DustMote {
@@ -52,7 +53,10 @@ struct BellowsProjectorView: View {
 
                 let wellRect = CGRect(x: 0, y: 0, width: logicalW, height: logicalH)
                 let wellPath = Path(roundedRect: wellRect, cornerRadius: 16)
-                ctx.fill(wellPath, with: .color(Color(red: 0xF0 / 255.0, green: 0xF9 / 255.0, blue: 1.0)))
+                let wellColor = colorScheme == .dark
+                    ? Color(red: 0x12 / 255.0, green: 0x20 / 255.0, blue: 0x2B / 255.0)
+                    : Color(red: 0xF0 / 255.0, green: 0xF9 / 255.0, blue: 1.0)
+                ctx.fill(wellPath, with: .color(wellColor))
                 ctx.clip(to: wellPath)
 
                 let cx: CGFloat = logicalW * 0.5

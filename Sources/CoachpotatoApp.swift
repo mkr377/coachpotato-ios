@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-let brandBlue = Color(red: 0.0, green: 115.0 / 255.0, blue: 155.0 / 255.0) // #00739B
+let brandBlue = adaptiveColor(light: 0x00739B, dark: 0x29A8D6) // #00739B / #29A8D6
 
 // Keep iOS interactive edge-swipe back gesture active when navigation bars are hidden
 extension UINavigationController: UIGestureRecognizerDelegate {
@@ -368,7 +368,7 @@ struct CoachpotatoApp: App {
                 .environmentObject(library)
                 .environmentObject(directPlay)
                 .tint(brandBlue)
-                .preferredColorScheme(.light)
+                .preferredColorScheme(library.isDarkMode ? .dark : .light)
         }
     }
 }
@@ -418,7 +418,7 @@ struct RootTabView: View {
                     }
                 }
             }
-            .background(Color.white.ignoresSafeArea())
+            .background(appBgColor.ignoresSafeArea())
             .ignoresSafeArea(edges: .bottom)
 
             if let preview = directPlay.previewItem {
@@ -430,8 +430,7 @@ struct RootTabView: View {
             if let loading = directPlay.loadingItem {
                 let dotTotal = max(3, min(6, directPlay.stopGoal))
                 ZStack {
-                    Color(red: 0xF5 / 255.0, green: 0xFA / 255.0, blue: 0xFE / 255.0)
-                        .opacity(0.42)
+                    directScrimColor
                         .ignoresSafeArea()
                         .onTapGesture { directPlay.cancel() }
 
@@ -441,7 +440,7 @@ struct RootTabView: View {
 
                         Text(loading.name)
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(Color(red: 0x14 / 255.0, green: 0x24 / 255.0, blue: 0x2F / 255.0))
+                            .foregroundStyle(inkColor)
                             .lineLimit(1)
                             .padding(.top, 10)
 
@@ -450,7 +449,7 @@ struct RootTabView: View {
                             .foregroundStyle(
                                 directPlay.isLocked
                                     ? brandBlue
-                                    : Color(red: 0x4D / 255.0, green: 0x63 / 255.0, blue: 0x72 / 255.0)
+                                    : secondaryColor
                             )
                             .lineLimit(1)
                             .padding(.top, 4)
@@ -462,10 +461,10 @@ struct RootTabView: View {
                                 Circle()
                                     .fill(
                                         lit
-                                            ? Color(red: 0x00 / 255.0, green: 0x7B / 255.0, blue: 0xA7 / 255.0)
+                                            ? brandBlue
                                             : (cur
                                                 ? Color(red: 0x38 / 255.0, green: 0xC7 / 255.0, blue: 0xE8 / 255.0)
-                                                : Color(red: 0xD5 / 255.0, green: 0xE3 / 255.0, blue: 0xEC / 255.0))
+                                                : borderStrokeColor)
                                     )
                                     .frame(width: cur ? 8 : (lit ? 7 : 6), height: cur ? 8 : (lit ? 7 : 6))
                             }
@@ -482,7 +481,7 @@ struct RootTabView: View {
                                 .foregroundStyle(brandBlue)
                                 .padding(.horizontal, 24)
                                 .padding(.vertical, 6)
-                                .background(Color(red: 0xED / 255.0, green: 0xF7 / 255.0, blue: 0xFD / 255.0))
+                                .background(selectedBgColor)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -490,13 +489,13 @@ struct RootTabView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 16)
                     .frame(width: 312)
-                    .background(Color.white.opacity(0.98))
+                    .background(directCardBgColor)
                     .clipShape(RoundedRectangle(cornerRadius: 22))
                     .overlay(
                         RoundedRectangle(cornerRadius: 22)
-                            .stroke(Color(red: 0xDA / 255.0, green: 0xE6 / 255.0, blue: 0xEF / 255.0), lineWidth: 1)
+                            .stroke(directCardBorderColor, lineWidth: 1)
                     )
-                    .shadow(color: Color(red: 0x14 / 255.0, green: 0x24 / 255.0, blue: 0x2F / 255.0).opacity(0.14), radius: 16, y: 6)
+                    .shadow(color: Color.black.opacity(0.18), radius: 16, y: 6)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .zIndex(90)
@@ -534,6 +533,7 @@ struct RootTabView: View {
                 }
             )
             .environmentObject(library)
+            .preferredColorScheme(library.isDarkMode ? .dark : .light)
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {

@@ -218,7 +218,7 @@ struct SubPageHeader<Trailing: View>: View {
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .frame(height: 56)
-        .background(Color.white)
+        .background(appBgColor)
     }
 }
 
@@ -353,7 +353,7 @@ struct SearchHistoryChipsCard: View {
         .padding(.horizontal, 14)
         .padding(.top, 12)
         .padding(.bottom, 10)
-        .background(Color.white)
+        .background(surfaceBgColor)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -408,7 +408,7 @@ struct HomeTabView: View {
                                     if searchText.isEmpty {
                                         Text(searchHint)
                                             .font(.system(size: 14))
-                                            .foregroundStyle(Color(red: 104.0 / 255.0, green: 109.0 / 255.0, blue: 115.0 / 255.0))
+                                            .foregroundStyle(secondaryColor)
                                             .lineLimit(1)
                                     }
                                     TextField("", text: $searchText)
@@ -650,7 +650,7 @@ struct HomeTabView: View {
                                         .foregroundStyle(secondaryColor)
                                         .frame(maxWidth: .infinity)
                                         .frame(height: 32)
-                                        .background(Color.white.opacity(0.96))
+                                        .background(footerBgColor)
                                         .onTapGesture {
                                             if !errorMsg.isEmpty {
                                                 Task { await loadMoreHot() }
@@ -700,7 +700,7 @@ struct HomeTabView: View {
                 }
                 .coordinateSpace(name: "home-root")
             }
-            .background(Color.white)
+            .background(appBgColor)
             .navigationBarHidden(true)
             .appDestinations()
         }
@@ -892,7 +892,7 @@ struct CatalogDetailScreen: View {
             .padding(.top, 20)
             .padding(.bottom, 24)
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer, onDismiss: {
             if let q = deferredChangeSourceQuery, !q.isEmpty {
@@ -1008,7 +1008,7 @@ struct PosterSearchScreen: View {
                 }
             }
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
         .alert("修改搜索词", isPresented: $showEditAlert) {
             TextField("搜索片名", text: $editDraft)
@@ -1333,7 +1333,7 @@ struct AggregateSearchScreen: View {
             }
             .coordinateSpace(name: "agg-root")
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer, onDismiss: {
             if let q = deferredChangeSourceQuery, !q.isEmpty {
@@ -1643,7 +1643,7 @@ struct FavoritesTabView: View {
                     }
                 }
             }
-            .background(Color.white)
+            .background(appBgColor)
             .navigationBarHidden(true)
             .floatingDialog(isPresented: $showDavSheet) {
                 WebDavSettingsSheet { showDavSheet = false }
@@ -1777,7 +1777,7 @@ struct ProfileTabView: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Color(red: 221.0 / 255.0, green: 242.0 / 255.0, blue: 252.0 / 255.0)) // #DDF2FC
+                            .background(selectedBgColor)
                             .clipShape(Capsule())
                         }
 
@@ -1790,12 +1790,30 @@ struct ProfileTabView: View {
                             .foregroundStyle(secondaryColor)
                             .padding(.leading, 14)
                     }
+
+                    Rectangle()
+                        .fill(borderStrokeColor)
+                        .frame(height: 1)
+                        .padding(.vertical, 12)
+
+                    Button {
+                        library.toggleTheme()
+                    } label: {
+                        profileRowLabel(title: library.isDarkMode ? "浅色模式" : "深色模式") {
+                            if library.isDarkMode {
+                                AndroidIcons.sun(size: 22, color: brandBlue)
+                            } else {
+                                AndroidIcons.moon(size: 22, color: brandBlue)
+                            }
+                        }
+                    }
+                    .buttonStyle(NeutralPressButtonStyle(cornerRadius: 8))
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 24)
                 .padding(.bottom, 16)
             }
-            .background(Color.white)
+            .background(appBgColor)
             .navigationBarHidden(true)
             .floatingDialog(isPresented: $showDavSheet) {
                 WebDavSettingsSheet { showDavSheet = false }
@@ -1978,7 +1996,7 @@ struct DownloadsManageView: View {
                 .padding(.bottom, 24)
             }
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer, onDismiss: {
             if let q = deferredChangeSourceQuery, !q.isEmpty {
@@ -2120,7 +2138,7 @@ struct HistoryListView: View {
             }
             .coordinateSpace(name: "history-root")
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
         .fullScreenCover(item: $activePlayer, onDismiss: {
             if let q = deferredChangeSourceQuery, !q.isEmpty {
@@ -2345,7 +2363,7 @@ struct SourcesManageView: View {
             }
             .coordinateSpace(name: "sources-root")
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
         .alert("移除 \(removeTarget?.name ?? "")？", isPresented: Binding(
             get: { removeTarget != nil },
@@ -2527,7 +2545,7 @@ struct RuleRepositoryView: View {
                 .padding(.bottom, 24)
             }
         }
-        .background(Color.white)
+        .background(appBgColor)
         .navigationBarHidden(true)
     }
 }
@@ -2775,7 +2793,7 @@ struct PosterPreviewOverlayView: View {
                     }
 
                     Rectangle()
-                        .fill(Color(red: 0xEE / 255.0, green: 0xEF / 255.0, blue: 0xF2 / 255.0))
+                        .fill(borderStrokeColor)
                         .frame(height: 1)
                         .padding(.top, 14)
                         .padding(.bottom, 12)
@@ -2788,7 +2806,7 @@ struct PosterPreviewOverlayView: View {
                         ScrollView(.vertical, showsIndicators: false) {
                             Text(displayIntro)
                                 .font(.system(size: 14))
-                                .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
+                                .foregroundStyle(bodyTextColor)
                                 .lineSpacing(4)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2797,7 +2815,7 @@ struct PosterPreviewOverlayView: View {
                     } else {
                         Text(displayIntro)
                             .font(.system(size: 14))
-                            .foregroundStyle(Color(red: 0x44 / 255.0, green: 0x4B / 255.0, blue: 0x54 / 255.0))
+                            .foregroundStyle(bodyTextColor)
                             .lineSpacing(4)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2816,8 +2834,8 @@ struct PosterPreviewOverlayView: View {
                                 .frame(height: 44)
                                 .background(
                                     isFav
-                                        ? Color(red: 0xDD / 255.0, green: 0xF2 / 255.0, blue: 0xFC / 255.0)
-                                        : Color(red: 0xF1 / 255.0, green: 0xF3 / 255.0, blue: 0xF6 / 255.0)
+                                        ? selectedBgColor
+                                        : pillInactiveColor
                                 )
                                 .clipShape(Capsule())
                         }
@@ -2842,8 +2860,12 @@ struct PosterPreviewOverlayView: View {
                 .padding(.top, 18)
                 .padding(.bottom, 16)
                 .frame(width: cardWidth)
-                .background(Color.white)
+                .background(surfaceBgColor)
                 .clipShape(RoundedRectangle(cornerRadius: 22))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22)
+                        .stroke(borderStrokeColor, lineWidth: 1)
+                )
                 .shadow(color: Color.black.opacity(0.18), radius: 22, y: 10)
                 .scaleEffect(cardScale)
                 .opacity(cardAlpha)

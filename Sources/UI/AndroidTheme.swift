@@ -1,27 +1,59 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Exact Android Color Palette (NativeShell.java)
+// MARK: - Exact Android Light / Dark Color Palette (NativeShell.java)
 
-let inkColor = Color(red: 26.0 / 255.0, green: 29.0 / 255.0, blue: 34.0 / 255.0)         // #1A1D22
-let secondaryColor = Color(red: 92.0 / 255.0, green: 101.0 / 255.0, blue: 112.0 / 255.0) // #5C6570
-let navBgColor = Color(red: 250.0 / 255.0, green: 251.0 / 255.0, blue: 252.0 / 255.0)    // #FAFBFC
-let navActivePillColor = Color(red: 224.0 / 255.0, green: 244.0 / 255.0, blue: 251.0 / 255.0) // #E0F4FB
-let cardSurfaceColor = Color(red: 244.0 / 255.0, green: 247.0 / 255.0, blue: 250.0 / 255.0)   // #F4F7FA
-let posterPlaceholderColor = Color(red: 237.0 / 255.0, green: 240.0 / 255.0, blue: 244.0 / 255.0) // #EDF0F4
-let pillInactiveColor = Color(red: 243.0 / 255.0, green: 245.0 / 255.0, blue: 246.0 / 255.0)  // #F3F5F6
-let pillActiveColor = Color(red: 231.0 / 255.0, green: 245.0 / 255.0, blue: 252.0 / 255.0)    // #E7F5FC
-let chipBgColor = Color(red: 242.0 / 255.0, green: 245.0 / 255.0, blue: 248.0 / 255.0)        // #F2F5F8
-let borderStrokeColor = Color(red: 228.0 / 255.0, green: 232.0 / 255.0, blue: 236.0 / 255.0)  // #E4E8EC
-let errorRedColor = Color(red: 180.0 / 255.0, green: 35.0 / 255.0, blue: 24.0 / 255.0)       // #B42318
-let seekCyanColor = Color(red: 0.0, green: 180.0 / 255.0, blue: 230.0 / 255.0)               // #00B4E6
+func adaptiveColor(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1.0, darkAlpha: CGFloat = 1.0) -> Color {
+    Color(uiColor: UIColor { trait in
+        let hex = trait.userInterfaceStyle == .dark ? dark : light
+        let alpha = trait.userInterfaceStyle == .dark ? darkAlpha : lightAlpha
+        return UIColor(
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: alpha
+        )
+    })
+}
+
+func resolveCanvasColor(_ color: Color, for scheme: ColorScheme) -> Color {
+    let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+    return Color(uiColor: UIColor(color).resolvedColor(with: traits))
+}
+
+let appBgColor = adaptiveColor(light: 0xFFFFFF, dark: 0x10171F)
+let surfaceBgColor = adaptiveColor(light: 0xFFFFFF, dark: 0x1A232D)
+let inkColor = adaptiveColor(light: 0x1A1D22, dark: 0xE6EEF5)
+let secondaryColor = adaptiveColor(light: 0x5C6570, dark: 0x8EA4B5)
+let bodyTextColor = adaptiveColor(light: 0x444B54, dark: 0xC8D6E2)
+let navBgColor = adaptiveColor(light: 0xFAFBFC, dark: 0x141D26)
+let navActivePillColor = adaptiveColor(light: 0xE0F4FB, dark: 0x164A66)
+let selectedBgColor = adaptiveColor(light: 0xDDF2FC, dark: 0x164A66)
+let episodeActiveBgColor = adaptiveColor(light: 0xDDF2FC, dark: 0x0F5E82)
+let episodeActiveBorderColor = adaptiveColor(light: 0x00739B, dark: 0x38BDF8)
+let episodeActiveTextColor = adaptiveColor(light: 0x00739B, dark: 0xFFFFFF)
+let episodeInactiveTextColor = adaptiveColor(light: 0x00739B, dark: 0xB8C9D8)
+let cardSurfaceColor = adaptiveColor(light: 0xF4F7FA, dark: 0x1A232D)
+let posterPlaceholderColor = adaptiveColor(light: 0xEDF0F4, dark: 0x1B2632)
+let pillInactiveColor = adaptiveColor(light: 0xF3F5F6, dark: 0x222E3B)
+let pillActiveColor = adaptiveColor(light: 0xE7F5FC, dark: 0x1D3546)
+let chipBgColor = adaptiveColor(light: 0xF2F5F8, dark: 0x222E3B)
+let borderStrokeColor = adaptiveColor(light: 0xE4E8EC, dark: 0x263443)
+let pressedNeutralColor = adaptiveColor(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.078, darkAlpha: 0.10)
+let navPressedColor = adaptiveColor(light: 0xF2F3F5, dark: 0x243342)
+let footerBgColor = adaptiveColor(light: 0xFFFFFF, dark: 0x10171F, lightAlpha: 0.96, darkAlpha: 0.96)
+let directScrimColor = adaptiveColor(light: 0xF5FAFE, dark: 0x0A1017, lightAlpha: 0.42, darkAlpha: 0.56)
+let directCardBgColor = adaptiveColor(light: 0xFFFFFF, dark: 0x1A232D, lightAlpha: 0.98, darkAlpha: 0.96)
+let directCardBorderColor = adaptiveColor(light: 0xDAE6EF, dark: 0x263443)
+let errorRedColor = adaptiveColor(light: 0xB42318, dark: 0xF97066)
+let seekCyanColor = Color(red: 0.0, green: 180.0 / 255.0, blue: 230.0 / 255.0) // #00B4E6
 
 // MARK: - Exact Android neutral_press Button Style
 
 struct NeutralPressButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 8
     var normalColor: Color = .clear
-    var pressedColor: Color = Color.black.opacity(0.078) // #14000000
+    var pressedColor: Color = pressedNeutralColor
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -228,6 +260,7 @@ enum SVGPathBuilder {
 }
 
 struct AndroidVectorIcon: View {
+    @Environment(\.colorScheme) private var colorScheme
     let pathData: String
     let viewport: CGFloat
     var strokeWidth: CGFloat = 1.8
@@ -235,17 +268,33 @@ struct AndroidVectorIcon: View {
     var size: CGFloat = 22
 
     var body: some View {
+        let resolved = resolveCanvasColor(color, for: colorScheme)
         Canvas { ctx, sz in
             let rect = CGRect(origin: .zero, size: sz)
             let p = SVGPathBuilder.build(pathData, in: rect, viewport: CGSize(width: viewport, height: viewport))
             let scale = sz.width / viewport
             ctx.stroke(
                 p,
-                with: .color(color),
+                with: .color(resolved),
                 style: StrokeStyle(lineWidth: strokeWidth * scale, lineCap: .round, lineJoin: .round)
             )
         }
         .frame(width: size, height: size)
+    }
+}
+
+private struct AdaptiveCanvasIcon: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let width: CGFloat
+    let height: CGFloat
+    let draw: (inout GraphicsContext, CGSize, ColorScheme) -> Void
+
+    var body: some View {
+        let scheme = colorScheme
+        Canvas { ctx, sz in
+            draw(&ctx, sz, scheme)
+        }
+        .frame(width: width, height: height)
     }
 }
 
@@ -318,22 +367,43 @@ enum AndroidIcons {
         )
     }
 
+    // res/drawable/ic_moon.xml (viewport 20x20, stroke 1.65 — matches Desktop & Android dark mode icon)
+    static func moon(size: CGFloat = 22, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M15.8,13.1 A6.5,6.5 0,0 1,6.9 4.2 A6.8,6.8 0,1 0,15.8 13.1 Z",
+            viewport: 20,
+            strokeWidth: 1.65,
+            color: color,
+            size: size
+        )
+    }
+
+    // res/drawable/ic_sun.xml (viewport 20x20, stroke 1.65 — matches Desktop & Android light mode icon)
+    static func sun(size: CGFloat = 22, color: Color = brandBlue) -> some View {
+        AndroidVectorIcon(
+            pathData: "M10,6.2 A3.8,3.8 0,1 1,9.99 6.2 Z M10,2.2 L10,3.8 M10,16.2 L10,17.8 M2.2,10 L3.8,10 M16.2,10 L17.8,10 M4.5,4.5 L5.7,5.7 M14.3,14.3 L15.5,15.5 M15.5,4.5 L14.3,5.7 M5.7,14.3 L4.5,15.5",
+            viewport: 20,
+            strokeWidth: 1.65,
+            color: color,
+            size: size
+        )
+    }
+
     // NativeShell.hotChevron(color, sizeDp)
     static func chevronDown(size: CGFloat = 16, color: Color = inkColor) -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: size, height: size) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2
             var p = Path()
             p.move(to: CGPoint(x: cx - 4, y: cy - 2))
             p.addLine(to: CGPoint(x: cx, y: cy + 2))
             p.addLine(to: CGPoint(x: cx + 4, y: cy - 2))
-            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            ctx.stroke(p, with: .color(resolveCanvasColor(color, for: scheme)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
         }
-        .frame(width: size, height: size)
     }
 
     // SourceRow custom chevron (open/closed)
     static func expandChevron(isOpen: Bool, color: Color = secondaryColor) -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: 24, height: 24) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2, s: CGFloat = 4.5
             var p = Path()
             if isOpen {
@@ -345,17 +415,16 @@ enum AndroidIcons {
                 p.addLine(to: CGPoint(x: cx, y: cy + s * 0.5))
                 p.addLine(to: CGPoint(x: cx + s, y: cy - s * 0.5))
             }
-            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            ctx.stroke(p, with: .color(resolveCanvasColor(color, for: scheme)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
         }
-        .frame(width: 24, height: 24)
     }
 
     // SourceRow solid blue circle + white triangle
     static func playCircle(size: CGFloat = 28) -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: size, height: size) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2, r = min(cx, cy)
             let circle = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
-            ctx.fill(circle, with: .color(brandBlue))
+            ctx.fill(circle, with: .color(resolveCanvasColor(brandBlue, for: scheme)))
             let t = r * 0.42
             var tri = Path()
             tri.move(to: CGPoint(x: cx - t * 0.65, y: cy - t))
@@ -364,14 +433,13 @@ enum AndroidIcons {
             tri.closeSubpath()
             ctx.fill(tri, with: .color(.white))
         }
-        .frame(width: size, height: size)
     }
 
     // MainActivity inlineAction: search magnifier or clear X
     static func searchInlineIcon(showClear: Bool, active: Bool) -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: 44, height: 48) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2
-            let color = active ? inkColor : Color(red: 110.0 / 255.0, green: 114.0 / 255.0, blue: 119.0 / 255.0)
+            let color = resolveCanvasColor(active ? inkColor : secondaryColor, for: scheme)
             let style = StrokeStyle(lineWidth: 1.8, lineCap: .round)
             if showClear {
                 var p = Path()
@@ -389,34 +457,32 @@ enum AndroidIcons {
                 ctx.stroke(handle, with: .color(color), style: style)
             }
         }
-        .frame(width: 44, height: 48)
     }
 
     // MainActivity vertical 3-dots "more" icon (history options)
     static func verticalMore(color: Color = inkColor) -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: 48, height: 48) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2
+            let resolved = resolveCanvasColor(color, for: scheme)
             for dy: CGFloat in [-6, 0, 6] {
                 let dot = Path(ellipseIn: CGRect(x: cx - 1.6, y: cy + dy - 1.6, width: 3.2, height: 3.2))
-                ctx.fill(dot, with: .color(color))
+                ctx.fill(dot, with: .color(resolved))
             }
         }
-        .frame(width: 48, height: 48)
     }
 
     // Favorites card top-right unfollow X
     static func unfollowX() -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: 24, height: 24) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2, r: CGFloat = 4.2
             var p = Path()
             p.move(to: CGPoint(x: cx - r, y: cy - r))
             p.addLine(to: CGPoint(x: cx + r, y: cy + r))
             p.move(to: CGPoint(x: cx + r, y: cy - r))
             p.addLine(to: CGPoint(x: cx - r, y: cy + r))
-            ctx.stroke(p, with: .color(secondaryColor), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            ctx.stroke(p, with: .color(resolveCanvasColor(secondaryColor, for: scheme)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
         }
-        .frame(width: 24, height: 24)
-        .background(Color.white.opacity(0.90))
+        .background(surfaceBgColor.opacity(0.92))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
@@ -426,8 +492,9 @@ enum AndroidIcons {
     }
 
     static func playerGlyph(_ glyph: PlayerGlyph, color: Color = .white, scale: CGFloat = 0.8) -> some View {
-        Canvas { ctx, sz in
+        AdaptiveCanvasIcon(width: 48, height: 48) { ctx, sz, scheme in
             let cx = sz.width / 2, cy = sz.height / 2
+            let resolved = resolveCanvasColor(color, for: scheme)
             func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: cx + x * scale, y: cy + y * scale) }
             let stroke = StrokeStyle(lineWidth: 2.0 * scale, lineCap: .round, lineJoin: .round)
 
@@ -435,28 +502,28 @@ enum AndroidIcons {
             case .play:
                 var p = Path()
                 p.move(to: pt(-6, -10)); p.addLine(to: pt(10, 0)); p.addLine(to: pt(-6, 10)); p.closeSubpath()
-                ctx.fill(p, with: .color(color))
+                ctx.fill(p, with: .color(resolved))
             case .pause:
                 let r1 = Path(roundedRect: CGRect(x: cx - 8 * scale, y: cy - 10 * scale, width: 5 * scale, height: 20 * scale), cornerRadius: 1 * scale)
                 let r2 = Path(roundedRect: CGRect(x: cx + 3 * scale, y: cy - 10 * scale, width: 5 * scale, height: 20 * scale), cornerRadius: 1 * scale)
-                ctx.fill(r1, with: .color(color))
-                ctx.fill(r2, with: .color(color))
+                ctx.fill(r1, with: .color(resolved))
+                ctx.fill(r2, with: .color(resolved))
             case .close:
                 var p = Path()
                 p.move(to: pt(-7, -7)); p.addLine(to: pt(7, 7))
                 p.move(to: pt(-7, 7)); p.addLine(to: pt(7, -7))
-                ctx.stroke(p, with: .color(color), style: stroke)
+                ctx.stroke(p, with: .color(resolved), style: stroke)
             case .bookmark(let filled):
                 var p = Path()
                 p.move(to: pt(-7, -10)); p.addLine(to: pt(7, -10)); p.addLine(to: pt(7, 10)); p.addLine(to: pt(0, 5)); p.addLine(to: pt(-7, 10)); p.closeSubpath()
-                if filled { ctx.fill(p, with: .color(color)) }
-                ctx.stroke(p, with: .color(color), style: stroke)
+                if filled { ctx.fill(p, with: .color(resolved)) }
+                ctx.stroke(p, with: .color(resolved), style: stroke)
             case .episodes:
                 for sx: CGFloat in [-1, 1] {
                     for sy: CGFloat in [-1, 1] {
                         let x0 = (sx < 0 ? -9 : 2) * scale, y0 = (sy < 0 ? -9 : 2) * scale
                         let rect = CGRect(x: cx + x0, y: cy + y0, width: 7 * scale, height: 7 * scale)
-                        ctx.stroke(Path(roundedRect: rect, cornerRadius: 1 * scale), with: .color(color), style: stroke)
+                        ctx.stroke(Path(roundedRect: rect, cornerRadius: 1 * scale), with: .color(resolved), style: stroke)
                     }
                 }
             case .fullscreen(let exit):
@@ -469,16 +536,16 @@ enum AndroidIcons {
                         p.addLine(to: pt(sx * b, sy * a))
                     }
                 }
-                ctx.stroke(p, with: .color(color), style: stroke)
+                ctx.stroke(p, with: .color(resolved), style: stroke)
             }
         }
-        .frame(width: 48, height: 48)
     }
 }
 
 // MARK: - 1:1 Android Bottom Navigation Bar (NativeShell.java:162-168, 526)
 
 struct AndroidBottomNavBar: View {
+    @Environment(\.colorScheme) private var colorScheme
     let selectedTab: Int
     let onSelectTab: (Int) -> Void
 
@@ -519,7 +586,7 @@ struct AndroidBottomNavBar: View {
                 .buttonStyle(NeutralPressButtonStyle(
                     cornerRadius: 18,
                     normalColor: active ? navActivePillColor : .clear,
-                    pressedColor: Color(red: 242.0 / 255.0, green: 243.0 / 255.0, blue: 245.0 / 255.0)
+                    pressedColor: navPressedColor
                 ))
             }
         }
@@ -531,6 +598,7 @@ struct AndroidBottomNavBar: View {
 
     @ViewBuilder
     private func navIcon(tag: Int) -> some View {
+        let iconColor = resolveCanvasColor(secondaryColor, for: colorScheme)
         Canvas { ctx, sz in
             let cx = sz.width / 2, cy = sz.height / 2
             func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: cx + x, y: cy + y) }
@@ -546,10 +614,10 @@ struct AndroidBottomNavBar: View {
             } else {
                 // 我的 (Person)
                 let head = Path(ellipseIn: CGRect(x: cx - 4, y: cy - 5 - 4, width: 8, height: 8))
-                ctx.stroke(head, with: .color(secondaryColor), style: style)
+                ctx.stroke(head, with: .color(iconColor), style: style)
                 p.addArc(center: CGPoint(x: cx, y: cy + 9.5), radius: 9, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
             }
-            ctx.stroke(p, with: .color(secondaryColor), style: style)
+            ctx.stroke(p, with: .color(iconColor), style: style)
         }
     }
 }
@@ -571,10 +639,10 @@ func androidEpisodeGridColumns(width: CGFloat) -> [GridItem] {
 struct AndroidMaterialSwitch: View {
     @Binding var isOn: Bool
 
-    private let accentThumb = Color(red: 0.0, green: 123.0 / 255.0, blue: 167.0 / 255.0) // #007BA7 (styles.xml colorAccent)
-    private let activeTrack = Color(red: 128.0 / 255.0, green: 195.0 / 255.0, blue: 220.0 / 255.0)
-    private let inactiveTrack = Color(red: 185.0 / 255.0, green: 191.0 / 255.0, blue: 199.0 / 255.0)
-    private let inactiveThumb = Color(red: 250.0 / 255.0, green: 250.0 / 255.0, blue: 250.0 / 255.0)
+    private let accentThumb = brandBlue
+    private let activeTrack = adaptiveColor(light: 0x80C3DC, dark: 0x1E5E7A)
+    private let inactiveTrack = adaptiveColor(light: 0xB9BFC7, dark: 0x394857)
+    private let inactiveThumb = adaptiveColor(light: 0xFAFAFA, dark: 0xB8C7D4)
 
     var body: some View {
         Button {
@@ -683,9 +751,13 @@ struct FloatingDialogModifier<DialogContent: View>: ViewModifier {
                     dialogContent()
                         .padding(20)
                         .frame(maxWidth: 380)
-                        .background(Color.white)
+                        .background(surfaceBgColor)
                         .clipShape(RoundedRectangle(cornerRadius: 20))
-                        .shadow(color: .black.opacity(0.22), radius: 20, x: 0, y: 8)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20)
+                                .stroke(borderStrokeColor, lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.28), radius: 20, x: 0, y: 8)
                         .padding(.horizontal, 24)
                         .transition(.scale(scale: 0.94).combined(with: .opacity))
                 }

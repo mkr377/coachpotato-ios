@@ -109,11 +109,11 @@ struct AnchorDropdownOverlay: View {
                 .padding(4)
             }
             .frame(width: menuWidth, height: menuHeight)
-            .background(Color(.systemBackground))
+            .background(surfaceBgColor)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color(red: 0.89, green: 0.91, blue: 0.93), lineWidth: 1)
+                    .stroke(borderStrokeColor, lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
             .scaleEffect(x: 1.0, y: revealed ? 1.0 : 0.01, anchor: .top)

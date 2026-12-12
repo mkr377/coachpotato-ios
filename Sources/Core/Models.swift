@@ -231,6 +231,7 @@ final class LibraryStore: ObservableObject {
     @Published var davConfig: WebDavConfig = WebDavConfig()
     @Published var davStatus: String = "未配置 WebDAV"
     @Published var searchStopCount: Int = 5
+    @Published var isDarkMode: Bool = false
     var historyClearedAt: Int64 = 0
     var deletedFavorites: [DeletedFavTombstone] = []
 
@@ -281,8 +282,14 @@ final class LibraryStore: ObservableObject {
         if UserDefaults.standard.object(forKey: "search_stop_count") != nil {
             searchStopCount = UserDefaults.standard.integer(forKey: "search_stop_count")
         }
+        isDarkMode = UserDefaults.standard.string(forKey: "theme_mode")?.lowercased() == "dark"
         historyClearedAt = Int64(UserDefaults.standard.double(forKey: "history_cleared_at"))
         deletedFavorites = read("deleted_favorites.json") ?? []
+    }
+
+    func toggleTheme() {
+        isDarkMode.toggle()
+        UserDefaults.standard.set(isDarkMode ? "dark" : "light", forKey: "theme_mode")
     }
 
     func setSearchStopCount(_ count: Int) {

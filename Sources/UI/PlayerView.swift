@@ -149,6 +149,10 @@ struct PlayerScreen: View {
     @State private var dragStartSec: Double = 0
     @State private var dragStartBright: CGFloat = 0.5
     @State private var dragStartVol: Float = 0.5
+    @State private var doubleTapAt: TimeInterval = 0
+    @State private var doubleTapDelta: Int = 0
+    @State private var doubleTapTarget: Double = 0
+    @State private var doubleTapHideTask: Task<Void, Never>?
 
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
@@ -365,15 +369,19 @@ struct PlayerScreen: View {
                                                 playCurrent(seekTo: 0)
                                             } label: {
                                                 Text(ep.name)
-                                                    .font(.system(size: 12))
-                                                    .foregroundStyle(brandBlue)
+                                                    .font(.system(size: 12, weight: selected ? .bold : .regular))
+                                                    .foregroundStyle(selected ? episodeActiveTextColor : episodeInactiveTextColor)
                                                     .lineLimit(2)
                                                     .multilineTextAlignment(.center)
                                                     .padding(.horizontal, 2)
                                                     .frame(maxWidth: .infinity)
                                                     .frame(height: 52)
-                                                    .background(selected ? navActivePillColor : pillInactiveColor)
+                                                    .background(selected ? episodeActiveBgColor : pillInactiveColor)
                                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 10)
+                                                            .stroke(selected ? episodeActiveBorderColor : .clear, lineWidth: 1.5)
+                                                    )
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -386,7 +394,7 @@ struct PlayerScreen: View {
                                 Spacer()
                             }
                             }
-                            .background(Color.white)
+                            .background(appBgColor)
 
                             if showIntroSheet {
                                 playerIntroSheet
@@ -406,18 +414,25 @@ struct PlayerScreen: View {
                 }
             }
             .coordinateSpace(name: "player-root")
-            .background(isFullscreen ? Color.black : Color.white)
+            .background(isFullscreen ? Color.black : appBgColor)
         }
         .ignoresSafeArea(edges: isFullscreen ? .all : [])
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(isFullscreen)
         .persistentSystemOverlays(isFullscreen ? .hidden : .automatic)
-        .sheet(isPresented: $showBatchSheet) { batchDownloadSheet }
+        .sheet(isPresented: $showBatchSheet) {
+            batchDownloadSheet
+                .preferredColorScheme(library.isDarkMode ? .dark : .light)
+        }
         .sheet(isPresented: $showDownloadsSheet) {
             DownloadsManageView(onClose: { showDownloadsSheet = false })
+                .preferredColorScheme(library.isDarkMode ? .dark : .light)
         }
-        .sheet(isPresented: $showLandscapeEpisodesSheet) { landscapeEpisodesSheet }
+        .sheet(isPresented: $showLandscapeEpisodesSheet) {
+            landscapeEpisodesSheet
+                .preferredColorScheme(library.isDarkMode ? .dark : .light)
+        }
         .onAppear { setupAndStart() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             saveWatch()
@@ -431,11 +446,11 @@ struct PlayerScreen: View {
             AVPlayerSurfaceView(player: player, pipController: pipController)
                 .frame(width: width, height: height)
 
-            // Gesture overlay (double-tap play/pause, single-tap fullscreen controls toggle, drag seek/brightness/volume)
+            // Gesture overlay (edge double-tap -5s/+5s, center double-tap play/pause, single-tap fullscreen controls toggle, drag seek/brightness/volume)
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    togglePlay()
+                .onTapGesture(count: 2) { location in
+                    handleDoubleTap(at: location, width: max(1, width))
                 }
                 .onTapGesture(count: 1) {
                     if activeDropdown != nil {
@@ -796,7 +811,7 @@ struct PlayerScreen: View {
                 .padding(.bottom, 28)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.white)
+            .background(appBgColor)
 
             Button {
                 withAnimation(.easeIn(duration: 0.20)) {
@@ -814,7 +829,7 @@ struct PlayerScreen: View {
             .padding(.trailing, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white)
+        .background(appBgColor)
     }
 
     private func loadIntroMetaIfNeeded() {
@@ -851,13 +866,17 @@ struct PlayerScreen: View {
                                 playCurrent(seekTo: 0)
                             } label: {
                                 Text(ep.name)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(brandBlue)
+                                    .font(.system(size: 12, weight: selected ? .bold : .regular))
+                                    .foregroundStyle(selected ? episodeActiveTextColor : episodeInactiveTextColor)
                                     .lineLimit(2)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 48)
-                                    .background(selected ? navActivePillColor : pillInactiveColor)
+                                    .background(selected ? episodeActiveBgColor : pillInactiveColor)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(selected ? episodeActiveBorderColor : .clear, lineWidth: 1.5)
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
@@ -865,6 +884,7 @@ struct PlayerScreen: View {
                     .padding(16)
                 }
             }
+            .background(appBgColor)
             .navigationTitle("选集 · \(currentLine?.name ?? "")")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -903,13 +923,17 @@ struct PlayerScreen: View {
                                     if picked { selectedBatch.remove(idx) } else { selectedBatch.insert(idx) }
                                 } label: {
                                     Text(ep.name)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(brandBlue)
+                                        .font(.system(size: 12, weight: picked ? .bold : .regular))
+                                        .foregroundStyle(picked ? episodeActiveTextColor : episodeInactiveTextColor)
                                         .lineLimit(2)
                                         .frame(maxWidth: .infinity)
                                         .frame(height: 48)
-                                        .background(picked ? navActivePillColor : pillInactiveColor)
+                                        .background(picked ? episodeActiveBgColor : pillInactiveColor)
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(picked ? episodeActiveBorderColor : .clear, lineWidth: 1.5)
+                                        )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -918,6 +942,7 @@ struct PlayerScreen: View {
                     }
                 }
             }
+            .background(appBgColor)
             .navigationTitle("批量下载选集")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1308,6 +1333,46 @@ struct PlayerScreen: View {
         }
     }
 
+    private func handleDoubleTap(at location: CGPoint, width: CGFloat) {
+        if activeDropdown != nil {
+            activeDropdown = nil
+            return
+        }
+        let x = location.x
+        if x >= width * 0.20 && x <= width * 0.80 {
+            togglePlay()
+            return
+        }
+        guard durationSeconds > 0 else { return }
+        let step = x < width * 0.20 ? -5 : 5
+        let now = ProcessInfo.processInfo.systemUptime
+        let base: Double
+        if now - doubleTapAt <= 1.0 {
+            base = doubleTapTarget
+            doubleTapDelta = (doubleTapDelta * step > 0) ? (doubleTapDelta + step) : step
+        } else {
+            base = currentSeconds
+            doubleTapDelta = step
+        }
+        let target = max(0, min(durationSeconds, base + Double(step)))
+        doubleTapAt = now
+        doubleTapTarget = target
+        seekTo(target)
+
+        let shown = doubleTapDelta
+        gestureHint = shown > 0 ? "+\(shown)s" : "\(shown)s"
+        doubleTapHideTask?.cancel()
+        doubleTapHideTask = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if !isHolding2x && dragMode == 0 {
+                    gestureHint = ""
+                }
+            }
+        }
+    }
+
     private func togglePlay() {
         if player.timeControlStatus != .paused {
             player.pause()
@@ -1352,6 +1417,8 @@ struct PlayerScreen: View {
 
     private func cleanup() {
         isClosed = true
+        doubleTapHideTask?.cancel()
+        doubleTapHideTask = nil
         if isFullscreen { toggleFullscreen(false) }
         saveWatch()
         library.triggerAutoSyncIfEnabled()

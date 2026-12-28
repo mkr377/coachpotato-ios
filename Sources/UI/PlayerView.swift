@@ -189,24 +189,16 @@ struct PlayerScreen: View {
 
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
-                    // Black player area (fullscreen overlays bottom controls so tapping video hides all controls cleanly)
-                    if isFullscreen {
-                        ZStack(alignment: .bottom) {
-                            videoBox(width: geo.size.width, height: geo.size.height, wide: wide, safeInsets: geo.safeAreaInsets)
-                            if showControls {
-                                controlsBar(wide: wide, safeInsets: geo.safeAreaInsets)
-                                    .transition(.opacity)
-                            }
-                        }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .background(Color.black)
-                    } else {
-                        VStack(spacing: 0) {
-                            videoBox(width: geo.size.width, height: videoH, wide: wide, safeInsets: geo.safeAreaInsets)
+                    // Black player area (overlays bottom controls in both portrait and fullscreen so tapping video toggles all controls cleanly without shifting content below)
+                    ZStack(alignment: .bottom) {
+                        videoBox(width: geo.size.width, height: videoH, wide: wide, safeInsets: geo.safeAreaInsets)
+                        if showControls {
                             controlsBar(wide: wide, safeInsets: geo.safeAreaInsets)
+                                .transition(.opacity)
                         }
-                        .background(Color.black)
                     }
+                    .frame(width: geo.size.width, height: videoH)
+                    .background(Color.black)
 
                     if !isFullscreen {
                         ZStack(alignment: .bottom) {
@@ -474,7 +466,7 @@ struct PlayerScreen: View {
             AVPlayerSurfaceView(player: player, pipController: pipController)
                 .frame(width: width, height: height)
 
-            // Gesture overlay (edge double-tap -5s/+5s, center double-tap play/pause, single-tap fullscreen controls toggle, drag seek/brightness/volume)
+            // Gesture overlay (edge double-tap -5s/+5s, center double-tap play/pause, single-tap controls toggle, drag seek/brightness/volume)
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { location in
@@ -483,7 +475,7 @@ struct PlayerScreen: View {
                 .onTapGesture(count: 1) {
                     if activeDropdown != nil {
                         activeDropdown = nil
-                    } else if isFullscreen {
+                    } else {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             showControls.toggle()
                         }
@@ -571,7 +563,7 @@ struct PlayerScreen: View {
             }
 
             // Top-left Close X & Top-right Speed Pill placed ABOVE overlays so X is always clickable
-            if !isFullscreen || showControls {
+            if showControls {
                 HStack(alignment: .center) {
                     Button {
                         closePlayer()
@@ -673,7 +665,7 @@ struct PlayerScreen: View {
                             .stroke(Color.white.opacity(0.25), lineWidth: 1)
                     )
                     .offset(x: leftX)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, (showControls || previewFromSlider) ? (isFullscreen ? (54 + max(8, safeInsets.bottom)) : 54) : 10)
                 }
                 .allowsHitTesting(false)
             }
@@ -750,7 +742,11 @@ struct PlayerScreen: View {
         .padding(.trailing, isFullscreen ? max(12, safeInsets.trailing) : 4)
         .padding(.bottom, isFullscreen ? max(8, safeInsets.bottom) : 0)
         .frame(height: isFullscreen ? (48 + max(8, safeInsets.bottom)) : 48)
-        .background(isFullscreen ? Color.black.opacity(0.65) : Color.black)
+        .background(
+            Color.black.opacity(0.65)
+                .contentShape(Rectangle())
+                .onTapGesture {}
+        )
     }
 
     private func closePlayer() {
